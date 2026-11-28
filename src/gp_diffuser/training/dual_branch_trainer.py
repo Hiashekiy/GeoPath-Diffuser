@@ -27,6 +27,8 @@ import torch
 from ..models.boundary import BoundaryDecoder
 from ..models.conditional_dit import ConditionalDiT
 from ..safety.local_regions import pack_from_tables
+from .corridor_loss import (DEFAULT_CORRIDOR_LOSS, batched_corridor_tables,
+                            corridor_violation, corridor_violation_stats)
 from .losses import (DEFAULT_LOSS_WEIGHTS, alignment_loss, boundary_control_loss,
                      continuous_safety_loss, control_smoothness_loss,
                      control_x0_loss, curve_smoothness_loss, total_loss)
@@ -81,6 +83,20 @@ class DualBranchTrainer:
             lr=float(train_cfg.get("lr", 2e-4)),
             weight_decay=float(train_cfg.get("weight_decay", 1e-4)))
         self.grad_clip = float(train_cfg.get("grad_clip", 1.0))
+        # ---- branch A corridor supervision (spec §2.2-§2.4) ------------------
+        # ``lambda_corridor == 0`` (the default) leaves the objective unchanged;
+        # the term only activates together with a frozen GT corridor cache.
+        self.lambda_corridor = float(self.weights.get("lambda_corridor", 0.0))
+        corridor_cfg = dict(self.cfg.get("corridor_loss") or {})
+        self.corridor_samples = int(corridor_cfg.get(
+            "sample_points", DEFAULT_CORRIDOR_LOSS["sample_points"]))
+        self.corridor_margin = float(corridor_cfg.get(
+            "margin_scene", DEFAULT_CORRIDOR_LOSS["margin_scene"]))
+        self.corridor_time_weight = bool(corridor_cfg.get("time_weight", True))
+        self.corridor_grad_every = int(corridor_cfg.get("log_grad_ratio_every", 0))
+        # r_g of the CURRENT step (None when it was not measured) + the last value
+        self.corridor_grad_ratio: Optional[float] = None
+        self.last_corridor_grad_ratio: Optional[float] = None
         self.history: List[Dict] = []
         # steps skipped because the loss / a gradient was not finite
         self.skipped_steps: int = 0
@@ -114,9 +130,40 @@ class DualBranchTrainer:
         return {"ellipse": ellipse, "valid": valid}, tables
 
     # ------------------------------------------------------------- computation
+    def _corridor_grad_ratio(self, loss_diff: torch.Tensor,
+                             loss_corridor: torch.Tensor) -> Optional[float]:
+        """``r_g = ||grad(lambda_c L_corridor)|| / ||grad L_diff)||`` (spec §2.4).
+
+        One off-schedule diagnostic (two extra backwards over the small
+        geometry sub-graph): the initial weight must be chosen so the safety
+        auxiliary term stays well below the main diffusion term.
+        """
+        params = [p for p in self.trainable_parameters if p.requires_grad]
+        if not params:
+            return None
+        try:
+            g_corr = torch.autograd.grad(loss_corridor, params, retain_graph=True,
+                                         allow_unused=True)
+            g_diff = torch.autograd.grad(loss_diff, params, retain_graph=True,
+                                         allow_unused=True)
+        except RuntimeError:
+            return None
+
+        def _norm(grads) -> float:
+            total = torch.zeros((), dtype=torch.float64, device=self.device)
+            for g in grads:
+                if g is not None:
+                    total = total + g.detach().double().pow(2).sum()
+            return float(torch.sqrt(total))
+
+        return _norm(g_corr) / (_norm(g_diff) + 1e-12)
+
     def _compute(self, batch: List[Dict], cache: Dict[str, np.ndarray],
-                 index: np.ndarray):
+                 index: np.ndarray, corridor: Optional[Dict] = None,
+                 want_grad_ratio: bool = False,
+                 want_corridor_stats: bool = False):
         """Shared forward pass + joint loss (used by train and eval)."""
+        self.corridor_grad_ratio = None       # only true for the measured step
         occupancy = self._batch_tensor(batch, "occupancy")
         sdf = self._batch_tensor(batch, "sdf")
         cond = self._batch_tensor(batch, "start_goal")
@@ -207,6 +254,32 @@ class DualBranchTrainer:
                     + w["lambda_smooth"] * loss_smooth
                     + w["lambda_curve"] * loss_curve).mean()
 
+        # ---- branch A corridor violation (GT convex cells, spec §2.4) -------
+        # The term is supervised on the MAP-ONLY branch (= branch A of the
+        # two-stage design: no safety features, GT trajectory supervision).
+        loss_diff = loss
+        loss_corridor = zero
+        corridor_stats: Dict[str, float] = {}
+        if self.lambda_corridor > 0 and corridor is not None:
+            tables = batched_corridor_tables(corridor, index, device=self.device)
+            curve_u = self.codec.decode_controls(pred_u)
+            per = corridor_violation(curve_u, tables, margin=self.corridor_margin,
+                                     num_samples=self.corridor_samples,
+                                     reduction="none")
+            if self.corridor_time_weight:
+                alpha_bar = self.schedule.alphas_cumprod.to(self.device)[t]
+                per = per * alpha_bar.to(per.dtype)
+            loss_corridor = per
+            loss = loss + self.lambda_corridor * loss_corridor.mean()
+            if want_corridor_stats:
+                corridor_stats = corridor_violation_stats(
+                    curve_u, tables, margin=self.corridor_margin,
+                    num_samples=self.corridor_samples, scene_scale=self.scene_scale)
+        if want_grad_ratio and self.lambda_corridor > 0 and corridor is not None:
+            self.corridor_grad_ratio = self._corridor_grad_ratio(
+                loss_diff, self.lambda_corridor * loss_corridor.mean())
+            self.last_corridor_grad_ratio = self.corridor_grad_ratio
+
         stats = {
             "loss": float(loss.item()),
             "loss_u": float(loss_u.mean().item()),
@@ -220,6 +293,9 @@ class DualBranchTrainer:
             "loss_safe_u": (0.0 if self.use_safety is False
                             or self.weights.get("lambda_safe_u", 0.0) <= 0
                             else float(loss_safe_u.mean().item())),
+            "loss_corridor": float(loss_corridor.mean().item()),
+            "corridor_grad_ratio": (float(self.corridor_grad_ratio)
+                                    if self.corridor_grad_ratio is not None else 0.0),
             "corridor_pieces": int(pack.piece_mask.sum().item()) if pack is not None else 0,
             "corridor_samples": int((pack.piece_mask.any(dim=1)).sum().item())
                                if pack is not None else 0,
@@ -228,15 +304,20 @@ class DualBranchTrainer:
             "timestep_mean": float(t.float().mean().item()),
             "batch": int(B),
         }
+        stats.update(corridor_stats)
         return loss, stats
 
     # -------------------------------------------------------------- train step
     def train_step(self, batch: List[Dict], cache: Dict[str, np.ndarray],
-                   index: np.ndarray) -> Dict[str, float]:
+                   index: np.ndarray, corridor: Optional[Dict] = None
+                   ) -> Dict[str, float]:
         self.model.train()
         self.map_condition_encoder.train()
         self.map_encoder.eval()
-        loss, stats = self._compute(batch, cache, index)
+        want_ratio = (self.corridor_grad_every > 0 and corridor is not None
+                      and len(self.history) % self.corridor_grad_every == 0)
+        loss, stats = self._compute(batch, cache, index, corridor=corridor,
+                                    want_grad_ratio=want_ratio)
 
         # ---- non-finite guard (measured: one loss spike at step 215650 turned
         # the run into NaN at step 215700 and it kept "training" for 9 epochs,
@@ -273,12 +354,14 @@ class DualBranchTrainer:
     # --------------------------------------------------------------- eval step
     @torch.no_grad()
     def eval_step(self, batch: List[Dict], cache: Dict[str, np.ndarray],
-                  index: np.ndarray) -> Dict[str, float]:
+                  index: np.ndarray, corridor: Optional[Dict] = None
+                  ) -> Dict[str, float]:
         """Same objective without gradient (validation only, no state change)."""
         self.model.eval()
         self.map_condition_encoder.eval()
         self.map_encoder.eval()
-        _loss, stats = self._compute(batch, cache, index)
+        _loss, stats = self._compute(batch, cache, index, corridor=corridor,
+                                     want_corridor_stats=corridor is not None)
         return stats
 
     # --------------------------------------------------------------------- ckpt
@@ -322,7 +405,7 @@ class DualBranchTrainer:
             seed: int = 0, max_steps: Optional[int] = None,
             val_fn=None, ckpt_dir: Optional[str] = None,
             ckpt_every: int = 0, ckpt_prefix: str = "ckpt",
-            start_epoch: int = 0) -> Dict:
+            start_epoch: int = 0, corridor: Optional[Dict] = None) -> Dict:
         """Iterate the joint objective over ``train_items``.
 
         ``start_epoch`` > 0 continues a previous run: the RNG streams are offset
@@ -341,7 +424,7 @@ class DualBranchTrainer:
                 if len(index) < 2:
                     continue
                 batch = [train_items[int(i)] for i in index]
-                stats = self.train_step(batch, cache, index)
+                stats = self.train_step(batch, cache, index, corridor=corridor)
                 steps += 1
                 if stats.get("skipped"):
                     print("epoch %d step %4d | [guard] non-finite loss/gradient - "
@@ -351,12 +434,14 @@ class DualBranchTrainer:
                 elif steps % max(1, int(log_every)) == 0:
                     print("epoch %d step %4d | loss %.5f (u %.4f c %.4f align %.4f "
                           "bnd %.4f sm %.4f crv %.4f safe %.4f/max %.3f su %.4f) "
-                          "gate %.3f %.1fs"
+                          "corr %.6f (rg %.3f) gate %.3f %.1fs"
                           % (epoch + 1, steps, stats["loss"], stats["loss_u"],
                              stats["loss_c"], stats["loss_align"],
                              stats["loss_boundary"], stats["loss_smooth"],
                              stats["loss_curve"], stats["loss_safe"],
                              stats["loss_safe_max"], stats["loss_safe_u"],
+                             stats.get("loss_corridor", 0.0),
+                             stats.get("corridor_grad_ratio", 0.0),
                              stats["safety_gate_mean"],
                              time.perf_counter() - start), flush=True)
                 if max_steps and steps >= int(max_steps):
@@ -378,5 +463,8 @@ class DualBranchTrainer:
             "weights_finite": bool(self.weights_are_finite()),
             "last": self.history[-1] if self.history else None,
             "trainable_parameters": self.trainable_parameter_count(),
+            "lambda_corridor": float(self.lambda_corridor),
+            "corridor_grad_ratio": (None if self.last_corridor_grad_ratio is None
+                                    else float(self.last_corridor_grad_ratio)),
         }
         return summary

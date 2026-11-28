@@ -66,6 +66,16 @@ def main() -> int:
     parser.add_argument("--lambda-align", type=float, default=None,
                         help="override loss_weights.lambda_align (1.0 when the "
                              "map-only branch is distilled instead of regressed)")
+    parser.add_argument("--lambda-corridor", type=float, default=None,
+                        help="weight of the BRANCH A GT corridor violation "
+                             "(two-stage design; 0 = off, needs a GT corridor cache)")
+    parser.add_argument("--gt-corridor-split", default=None,
+                        help="split of the GT corridor cache to load "
+                             "(default: the training split)")
+    parser.add_argument("--no-corridor", action="store_true",
+                        help="force lambda_corridor = 0 (baseline arm)")
+    parser.add_argument("--corridor-grad-every", type=int, default=None,
+                        help="log r_g = |grad L_corr| / |grad L_diff| every N steps")
     parser.add_argument("--resume", default=None,
                         help="continue from a checkpoint: its weights are loaded and "
                              "--epochs counts the ADDITIONAL epochs")
@@ -77,6 +87,13 @@ def main() -> int:
     cfg["loss_weights"]["lambda_safe_u"] = float(opts.lambda_safe_u)
     if opts.lambda_align is not None:
         cfg["loss_weights"]["lambda_align"] = float(opts.lambda_align)
+    if opts.lambda_corridor is not None:
+        cfg["loss_weights"]["lambda_corridor"] = float(opts.lambda_corridor)
+    if opts.no_corridor:
+        cfg["loss_weights"]["lambda_corridor"] = 0.0
+    if opts.corridor_grad_every is not None:
+        cfg.setdefault("corridor_loss", {})["log_grad_ratio_every"] = int(
+            opts.corridor_grad_every)
     if opts.size is not None:
         cfg["dataset"]["train_size"] = int(opts.size)
     if opts.lr is not None:
@@ -101,6 +118,22 @@ def main() -> int:
             print("no usable safety cache for split %r - run "
                   "scripts/build_real_safety_cache.py (real) or "
                   "scripts/build_safety_cache.py (synthetic) first" % cache_split)
+            return 2
+
+    # ---- branch A GT corridor supervision (two-stage design) --------------
+    corridor = None
+    if float((cfg.get("loss_weights") or {}).get("lambda_corridor", 0.0)) > 0:
+        from gp_diffuser.training.corridor_loss import load_gt_corridor_cache
+        corridor_split = opts.gt_corridor_split or cache_split
+        corridor = load_gt_corridor_cache(cfg, corridor_split, dataset=dataset)
+        if corridor is None:
+            print("lambda_corridor > 0 but there is no usable GT corridor cache "
+                  "for split %r - run scripts/build_gt_corridor_cache.py first"
+                  % corridor_split)
+            return 2
+        if len(corridor["cell_A"]) < len(dataset):
+            print("GT corridor cache covers %d samples, dataset has %d - rebuild it"
+                  % (len(corridor["cell_A"]), len(dataset)))
             return 2
 
     pipe = build_pipeline(cfg, device=opts.device, checkpoint=opts.resume)
@@ -145,7 +178,8 @@ def main() -> int:
                           log_every=opts.log_every, seed=opts.seed,
                           max_steps=opts.steps,
                           ckpt_dir=ckpt_dir, ckpt_every=opts.ckpt_every,
-                          ckpt_prefix=opts.ckpt_prefix, start_epoch=start_epoch)
+                          ckpt_prefix=opts.ckpt_prefix, start_epoch=start_epoch,
+                          corridor=corridor)
     print(json.dumps(summary, indent=2))
     if summary.get("last"):
         os.makedirs(os.path.join(PROJECT_ROOT, "outputs", "reports"), exist_ok=True)
@@ -159,7 +193,10 @@ def main() -> int:
                                   "steps": summary["steps"],
                                   "epochs": int(opts.epochs),
                                   "seed": int(opts.seed), "start_epoch": int(start_epoch), "resume": opts.resume,
-                                  "lr": cfg["training"]["lr"]},
+                                  "lr": cfg["training"]["lr"],
+                                  "lambda_corridor": float(
+                                      (cfg.get("loss_weights") or {}).get(
+                                          "lambda_corridor", 0.0))},
                        "summary": summary, "history": trainer.history},
                       fh, indent=2)
 
@@ -178,7 +215,7 @@ def main() -> int:
                 if len(idx) < 2:
                     break
                 rows.append(trainer.eval_step([val[int(i)] for i in idx],
-                                              val_cache, idx))
+                                              val_cache, idx, corridor=None))
             if rows:
                 mean = {k: float(np.mean([r[k] for r in rows])) for k in rows[0]}
                 print("[val] %s" % json.dumps({k: round(v, 5) for k, v in mean.items()}))

@@ -1,0 +1,80 @@
+# ===========================================================================
+# Branch B: Portal Latent Diffusion  +  Portal safety geometry
+#
+# Two-stage design (docs/双阶段全局引导与Portal潜空间Diffusion实施方案).
+# Load it on top of the branch-A config, e.g.:
+#
+#   python scripts/build_portal_cache.py --config configs/portal_latent_v1.yaml \
+#       --split train --limit 512 --device cuda
+#   python scripts/train_portal_latent.py --config configs/portal_latent_v1.yaml \
+#       --epochs 100 --batch-size 8 --device cuda
+#
+# Defaults from configs/base.yaml are merged in, so only the new blocks and the
+# two values that MUST differ appear here.
+#
+# ``extends`` layers this file on top of the branch-A config it serves: the
+# Portal geometry lives in the SAME scene frame / resolution as branch A, so
+# mixing a 160 m branch A with a 64 m geometry config would be a silent scale
+# bug.  Override it (e.g. ``extends: configs/base.yaml``) for the 64 m setup.
+# ===========================================================================
+
+extends: "configs/k4p_160m_t12_c32.yaml"
+
+# --- Portal geometry (spec §4) --------------------------------------------
+# Cells are built from the GUIDE path (branch A prediction) through the existing
+# EllipseRegionBuilder; adjacent intersections are solved for the MVIE with
+# CVXPY + CLARABEL.  Bridging is disabled: a sample whose chain cannot be closed
+# is invalid instead of "repaired".
+portal:
+  num_ellipses: 64                 # PathSafe queries == number of cells
+  guide:
+    # Absolute forward timestep at which branch A's x0 is read (spec §3.2).
+    # It is a config item: change it only after comparing earlier / middle /
+    # later positions on the geometry metrics (audit_portal_geometry.py).
+    timestep: 6
+    forward_fraction: null         # used when timestep is null
+    steps: 12                      # executed reverse steps of branch A
+    seed: 0
+  geometry:
+    bridge: {enabled: false}       # never on this path
+    mvie_margin_scene: 1.0e-3
+    mvie_tol_scene: 1.0e-4
+    mvie_eps_eig: 1.0e-6
+    mvie_solver: "CLARABEL"
+    min_intersection_area: 1.0e-8
+    start_inside_tol_scene: 2.0e-3
+    gt_label_tol: 1.0e-6
+    certificate_tol_scene: 1.0e-6
+    region: {}                     # overrides of corridor.region, if needed
+  corridor:
+    min_overlap_ratio: 1.0e-6      # any non-degenerate intersection; the exact
+                                   # half-space test decides validity
+
+# --- Branch B network (spec §5.4) -----------------------------------------
+portal_latent:
+  hidden_dim: 384
+  depth: 12
+  num_heads: 6
+  mlp_ratio: 4
+  ellipse_feature_dim: 6
+  max_portals: 512                 # sanity bound, NOT a fixed state size
+  dropout: 0.0
+
+portal_sampling:
+  steps: 12                        # executed reverse steps of branch B
+  disk_epsilon: 1.0e-3             # ||u|| <= 1 - eps after projection
+  certificate_tol_scene: 1.0e-6
+
+portal_training:
+  epochs: 1
+  batch_size: 4
+  lr: 2.0e-4
+  weight_decay: 1.0e-4
+  grad_clip: 1.0
+  log_every: 10
+  ckpt_dir: "outputs/checkpoints"
+
+portal_loss_weights:
+  lambda_p: 1.0                    # physical (affine-decoded) point error
+  lambda_t: 0.05                   # turn smoothing
+  lambda_k: 0.01                   # curvature

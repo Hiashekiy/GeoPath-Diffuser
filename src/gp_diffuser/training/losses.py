@@ -54,6 +54,9 @@ DEFAULT_LOSS_WEIGHTS: Dict[str, float] = {
     # privileged supervision: the same corridor set on the MAP-ONLY branch
     # (0.0 = off, the historical objective)
     "lambda_safe_u": 0.0,
+    # branch A corridor violation (GT convex cells, diagonal of the two-stage
+    # design).  0.0 keeps the historical objective byte-for-byte identical.
+    "lambda_corridor": 0.0,
 }
 
 

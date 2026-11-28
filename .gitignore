@@ -51,3 +51,12 @@ outputs/figures/predictions/
 # --- bulky local run artifacts (kept out of git) ---------------------------
 outputs/reports/full_test_*.json
 outputs/reports/train_history_*.json
+# --- two-stage (branch A corridor / Portal latent diffusion) --------------
+outputs/tmp/
+outputs/reports/portal_eval_*.json
+outputs/reports/portal_geometry_audit_*.json
+outputs/reports/portal_train_history.json
+outputs/figures/portal_sample_*.png
+.pytest_tmp/
+pytest-cache-files-*/
+outputs/figures/training_curves_corr_smoke*.png

@@ -289,3 +289,33 @@ train 915 + val 181 的安全缓存搜索成功率 100%、走廊闭环 86–90%�
 | `docs/design_review.md` | 文档内部不一致、文档与代码不一致、需你确认的取舍、与"明确禁止"的逐条对照 |
 | `docs/acceptance_report.md` | 实际测试与实测数字（pytest 结果、逐阶段耗时、拟合误差、走廊统计、A/B/C/D 配对实验） |
 | `docs/cpcg_report.md` | 本轮 CPCG + 末端 QP 的实施与验收报告（解析梯度校验、QP 诊断、8 步 / 20 场景配对实验） |
+| `docs/双阶段Portal实施报告.md` | 双阶段方案（分支 A 走廊损失 + Portal 潜空间 Diffusion）的实施报告、实测数字、失败样本统计与停止条件判定 |
+
+## 8. 双阶段分支（Global Guidance + Portal Latent Diffusion）
+
+一条**独立**的两阶段链路，与上面的主链路并存、互不改动（主推理入口
+`ConditionalDiTSampler.sample` 与既有默认配置逐行不变）：
+
+```text
+分支 A（无安全特征注入的 map-only DiT）
+   → 中间时刻 t_g 的干净 x0 = P_guide
+   → PathSafe 椭圆 → EllipseRegionBuilder 有序凸区域
+   → 相邻凸区域求交 → 每个交集的最大内接椭圆 MVIE（CVXPY + CLARABEL）
+   → 分支 B（PortalLatentDiT）：单位圆盘潜变量 U_t → U_0
+   → p_i = c_i + B_i u_i → [S, p_1..p_N, G] → 逐段凸区域几何证书
+```
+
+* **分支 A** 唯一新增项是 GT 走廊违规损失（`lambda_corridor`，默认 0，完全可关）：
+  `scripts/build_gt_corridor_cache.py` 离线冻结 GT 走廊，`L_corridor` 在**解码后**的
+  曲线上按弧长进度采样计算，权重 `w(t)=ᾱ_t`，并记录梯度量级 `r_g`。
+* **分支 B** 是独立模型 / 独立噪声状态 / 独立 checkpoint；不含地图输入，不含
+  B-spline/Bezier、ALM、QP、CPCG。
+* **训练与推理几何一致**：分支 B 的条件永远来自**冻结分支 A 的预测**
+  （`portal_cache.py`），不是 GT 路径；桥梁/跳连/静默投影一律禁用，坏样本直接判无效
+  并记录原因。
+* 配置：`configs/portal_latent_v1.yaml`（通过顶层 `extends:` 叠在分支 A 配置上）。
+* 脚本：`build_gt_corridor_cache.py` / `build_portal_cache.py` /
+  `audit_portal_geometry.py` / `train_portal_latent.py` /
+  `evaluate_portal_latent.py` / `visualize_portal_latent.py`。
+
+细节、实测数字与尚未解决的问题见 `docs/双阶段Portal实施报告.md`。

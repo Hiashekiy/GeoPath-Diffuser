@@ -21,7 +21,13 @@ def project_path(*parts: str) -> str:
 
 
 def load_config(path: str | None = None) -> Dict[str, Any]:
-    """Load a YAML config and fill in the defaults from ``configs/base.yaml``."""
+    """Load a YAML config and fill in the defaults from ``configs/base.yaml``.
+
+    An optional top-level ``extends: <path>`` (a string or a list) is applied
+    BEFORE the file's own keys, so a new experiment config can layer on top of an
+    existing one (e.g. the Portal config on the k4p branch-A config) without
+    copying it.  Existing configs have no ``extends`` key and are unchanged.
+    """
     base: Dict[str, Any] = {}
     if os.path.exists(DEFAULT_CONFIG):
         with open(DEFAULT_CONFIG, "r", encoding="utf-8") as fh:
@@ -30,6 +36,16 @@ def load_config(path: str | None = None) -> Dict[str, Any]:
         return base
     with open(path, "r", encoding="utf-8") as fh:
         override = yaml.safe_load(fh) or {}
+    parents = override.pop("extends", None)
+    if parents:
+        if isinstance(parents, str):
+            parents = [parents]
+        merged = copy.deepcopy(base)
+        for parent in parents:
+            resolved = parent if os.path.isabs(str(parent)) else project_path(str(parent))
+            with open(resolved, "r", encoding="utf-8") as fh:
+                merged = deep_update(merged, yaml.safe_load(fh) or {})
+        return deep_update(merged, override)
     return deep_update(copy.deepcopy(base), override)
 
 

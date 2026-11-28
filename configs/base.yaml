@@ -219,6 +219,25 @@ loss_weights:
   lambda_smooth: 0.15      # 2nd/3rd differences of the control polygon
   lambda_curve: 0.15       # same on the decoded curve
   lambda_safe: 0.15        # THE continuous corridor violation (TrajSafe 0.15)
+  # Branch A GT-corridor violation (two-stage design, spec 2.4).  0.0 = the
+  # historical objective; requires a GT corridor cache (see gt_corridor below).
+  lambda_corridor: 0.0
+
+# ---------------------------------------------------------------------------
+# Branch A corridor supervision (two-stage design spec 2.2-2.5).
+# The convex cells are built OFFLINE from each sample's GT path through the
+# existing EllipseRegionBuilder and frozen in outputs/cache/gt_corridor_<split>.npz.
+# `lambda_corridor == 0` means the term is never even constructed.
+# ---------------------------------------------------------------------------
+gt_corridor:
+  num_regions: 64          # Q anchors along the GT path (= number of cells)
+  min_faces: 3             # a cell with fewer faces is invalid
+
+corridor_loss:
+  sample_points: 256       # M uniform arc-length samples on the DECODED curve
+  margin_scene: 0.0        # extra inward margin on every half-space
+  time_weight: true        # w(t) = alpha_bar_t (decay at high noise)
+  log_grad_ratio_every: 0  # >0: log r_g = |grad L_corr| / |grad L_diff| every N steps
 
 dual_branch_training:
   enabled: true
