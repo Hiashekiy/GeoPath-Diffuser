@@ -31,12 +31,20 @@ portal:
     # Absolute forward timestep at which branch A's x0 is read (spec §3.2).
     # It is a config item: change it only after comparing earlier / middle /
     # later positions on the geometry metrics (audit_portal_geometry.py).
-    timestep: 6
+    timestep: 2
     forward_fraction: null         # used when timestep is null
     steps: 12                      # executed reverse steps of branch A
     seed: 0
   geometry:
     bridge: {enabled: false}       # never on this path
+    # Seed of the ordered convex cells.  'guide_anchor': grow each local
+    # region around the GUIDE PATH point (always on the route) with the
+    # PathSafe ellipse as the metric.  'ellipse_center': grow it around
+    # PathSafe's predicted centre (the main pipeline's convention, but it
+    # drifts into obstacles where the guide path hugs a wall - measured:
+    # those cells degenerate and the ordered chain breaks).  Both are the
+    # same shipped builder primitive.
+    cell_seed: "guide_anchor"
     mvie_margin_scene: 1.0e-3
     mvie_tol_scene: 1.0e-4
     mvie_eps_eig: 1.0e-6
@@ -45,7 +53,10 @@ portal:
     start_inside_tol_scene: 2.0e-3
     gt_label_tol: 1.0e-6
     certificate_tol_scene: 1.0e-6
-    region: {}                     # overrides of corridor.region, if needed
+    region:
+      # measured on the k4p split: 0.14 -> 0.30 removes most degenerate
+      # cells (tiny cells 0.8 -> 0.3 per sample)
+      obstacle_window_half: 0.30
   corridor:
     min_overlap_ratio: 1.0e-6      # any non-degenerate intersection; the exact
                                    # half-space test decides validity

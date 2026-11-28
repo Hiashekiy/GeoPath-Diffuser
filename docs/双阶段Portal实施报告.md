@@ -1,298 +1,325 @@
-# 双阶段全局引导 + Portal 潜空间 Diffusion —— 实施报告
+# 双阶段全局引导 + Portal 潜空间 Diffusion —— 实施报告（Stage 1–5 实测）
 
 > 依据：`GeoPath-Diffuser_双阶段全局引导与Portal潜空间Diffusion实施方案.md`（v1.0）
 > 分支：`feature/portal-latent-dual-stage`
-> 环境：`E:\CondaEnvData\envs\GGMPC`（Python 3.10, torch 2.9.1+cu126, cvxpy 1.7.5,
-> clarabel 0.11.1, scipy 1.15.3, pytest 9.0.2, osqp 1.1.0, shapely 2.1.2）
+> 环境：`E:\CondaEnvData\envs\GGMPC`（Python 3.10 / torch 2.9.1+cu126 / **RTX 4070** /
+> cvxpy 1.7.5 / clarabel 0.11.1 / scipy 1.15.3 / osqp 1.1.0 / pytest 9.0.2）
 >
-> 本报告按方案 §17 的交付清单组织：文件清单 → 关键实现 → 配置与 checkpoint →
-> 命令与结果 → 指标 → 失败样本统计 → 可视化 → 未解决问题。
+> 按方案 §17 的清单组织。**Stage 1–5 已全部实际执行**，含门控结论与已知限制。
 
 ---
 
 ## 0. 与方案文本的差异（先报告事实，再给最小适配）
 
-| 方案假设 | 仓库实际 | 采用的最小适配 |
+| 方案假设 | 仓库实际 | 采用的适配 |
 | --- | --- | --- |
-| `models/portal_latent_dit.py`、`safety/portal_geometry.py` 等新文件 | 均不存在 | 按方案新建，目录与仓库现状一致（`src/gp_diffuser/...`） |
-| “有序凸安全区域” 由 PathSafe 椭圆直接给出 | `EllipseRegionBuilder.build_from_ellipse` 用椭圆做**度量/排序**，切出的是椭圆中心处的局部 IRIS 式半空间凸区域（障碍/窗口面） | 不改几何算法：直接用该凸区域作为 `C_i`；Portal 交集与 MVIE 在其上求解（§4） |
-| 训练走廊由 GT 路径生成 | 无现成 “GT 走廊” 缓存（现有 `safety_cache` 用冻结网络预测的椭圆） | 新增 `training/corridor_loss.py`：用 **GT 路径锚点 + EllipseRegionBuilder** 生成有序凸区域并离线冻结（§2.2 允许复用该链路） |
-| 主干采样入口可插入中间时刻 x0 | `ConditionalDiTSampler.sample` 是完整主链路 | **不改主链路**，新增 `diffusion/branch_a_guidance.py`，复用同一 model/codec/schedule/DDIM 数学与 map-only 分支 |
-| `prediction_type` | 已是 `x0` | 分支 A 沿用；分支 B 同样用 x0（方案 §5.4/§7.1） |
-| “安全特征注入分支” 现状 | 双分支共享同一 DiT 权重，map-only 分支即“不注入安全特征”的分支 | 分支 A = map-only 分支，完全沿用原网络与状态 |
-| 走廊重叠门限 | `build_safety_corridor` 用 `min_overlap_ratio`，并有 bridge/skip 逻辑 | Portal 链路强制 `bridge.enabled=false`、`region_stride=1`，且**拒绝**含 `skipped_cells` 或 `bridge_cell_count>0` 的走廊（§4.1/§15 禁止静默重连/补洞） |
-| 配置加载 | `load_config` 只支持 base + 单文件 | 新增可选顶层 `extends:`（一行逻辑，老配置无影响），使 Portal 配置可叠在分支 A 配置上而不复制 |
+| 新文件放在 `models/`、`safety/`、`training/`… | 均不存在 | 按方案新建于 `src/gp_diffuser/...` |
+| “有序凸安全区域”由 PathSafe 椭圆直接给出 | `EllipseRegionBuilder.build_from_ellipse` 用椭圆作**度量**，切出椭圆中心处的局部 IRIS 式半空间区域 | 不改算法，直接用该凸区域作 `C_i` |
+| 训练走廊由 GT 路径生成 | 无 GT 走廊缓存 | 新增 `training/corridor_loss.py`：GT 路径锚点 + `EllipseRegionBuilder` 离线冻结 |
+| 主干采样入口可插中间 x0 | 主链路是完整 pipeline | **不改主链路**，新增 `diffusion/branch_a_guidance.py` |
+| 凸区域种子 = 椭圆中心 | 中心在引导贴墙处会落进障碍（本轮实测） | 新增配置 `portal.geometry.cell_seed: guide_anchor｜ellipse_center`，默认 `guide_anchor`（同一 builder 原语的另一种参数组合，非新算法） |
+| PathSafe 输入路径 128 点 | 初期误用 cell 数 64 | 修正为 `dataset.path_points` |
+| 配置加载只有 base + 单文件 | — | 新增可选顶层 `extends:`（老配置无影响） |
+| 走廊重叠门限 + bridge/skip | `build_safety_corridor` 有这两条路径 | Portal 链路强制 `bridge.enabled=false`、`region_stride=1`，并**拒绝**含 `skipped_cells`/`bridge_cell_count>0` 的走廊 |
 
 ---
 
-## 1. 修改 / 新增文件清单
+## 1. 文件清单
 
 ### 新增（源码）
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/gp_diffuser/safety/portal_geometry.py` | 凸区域求交、MVIE（CVXPY+CLARABEL）、椭圆条件编码、单位圆盘投影、仿射解码、GT 线段–椭圆求交与单调标签、折线几何证书、求解器指纹 |
-| `src/gp_diffuser/models/portal_latent_dit.py` | 分支 B 网络 `PortalLatentDiT`（复用 `DiTBlock`/`Attention`/`TimestepEmbedder`/`StartGoalEncoder`/`sincos_1d`；不含地图输入；独立 checkpoint 身份） |
-| `src/gp_diffuser/diffusion/portal_sampler.py` | 分支 B 的 DDIM（x0 prediction）、单位圆盘径向投影、仿射解码、逐段证书 |
-| `src/gp_diffuser/diffusion/branch_a_guidance.py` | 分支 A 在配置的时刻 `t_g` 提取干净 x0 引导轨迹（map-only，无安全特征） |
-| `src/gp_diffuser/training/portal_cache.py` | Stage B：冻结分支 A → P_guide → PathSafe 椭圆 → 有序凸区域 → 交集 → MVIE → GT 标签；缓存 + 指纹 + 失败原因 |
-| `src/gp_diffuser/training/portal_dataset.py` | 只保留“有效且 Portal 数一致”的样本（禁止 padding 混批，§4.4） |
-| `src/gp_diffuser/training/portal_losses.py` | `L_x0 / L_phys / L_turn / L_curv` |
-| `src/gp_diffuser/training/portal_trainer.py` | 分支 B 训练器（独立优化器/checkpoint/非有限守卫） |
-| `src/gp_diffuser/training/corridor_loss.py` | 分支 A 的 GT 走廊：离线建表 + 缓存 + 可微弧长均匀采样 + 半空间违规损失 + 违规统计 |
+| `safety/portal_geometry.py` | 凸区域求交、MVIE（CVXPY+CLARABEL）、椭圆条件编码、单位圆盘投影、仿射解码、GT 线段–椭圆求交与单调标签、折线几何证书、求解器指纹 |
+| `models/portal_latent_dit.py` | 分支 B 网络（复用 `DiTBlock`/`Attention`/`TimestepEmbedder`/`StartGoalEncoder`；**无地图输入**；独立 checkpoint 身份；删掉块内未用的 safety 分支） |
+| `diffusion/portal_sampler.py` | 分支 B DDIM(x0)、径向投影、仿射解码、逐段证书 |
+| `diffusion/branch_a_guidance.py` | 分支 A 在配置时刻 `t_g` 提取干净 x0（map-only） |
+| `training/portal_cache.py` | Stage B：冻结分支 A → P_guide → PathSafe 椭圆 → 有序凸区域 → 交集 → MVIE → GT 标签；缓存 + 指纹 + 失败原因 |
+| `training/portal_dataset.py` | 只保留“有效且 N 一致”的样本（禁止 padding 混批） |
+| `training/portal_losses.py` | `L_x0 / L_phys / L_turn / L_curv`（曲率用 `|d_i×d_{i+1}|`，避开 `arccos` 在 dot=1 的无穷梯度） |
+| `training/portal_trainer.py` | 分支 B 训练器（独立优化器/checkpoint/非有限守卫） |
+| `training/corridor_loss.py` | 分支 A 的 GT 走廊：离线建表+缓存、可微弧长采样、半空间违规损失、违规统计 |
 | `configs/portal_latent_v1.yaml` | Portal/分支 B 配置（`extends: configs/k4p_160m_t12_c32.yaml`） |
-| `scripts/build_gt_corridor_cache.py` | 冻结 GT 走廊缓存 |
-| `scripts/build_portal_cache.py` | Stage B 缓存构建 |
-| `scripts/audit_portal_geometry.py` | 缓存审计 + §13.2 边界用例电池 |
-| `scripts/train_portal_latent.py` | Stage C 训练 + 每轮采样/证书监控 |
-| `scripts/evaluate_portal_latent.py` | Stage D 指标（含独立 Occupancy 碰撞率、证书通过率） |
-| `scripts/visualize_portal_latent.py` | §13.4 的九项可视化 |
-| `tests/test_portal_geometry.py`、`test_portal_mvie.py`、`test_portal_labels.py`、`test_portal_model.py`、`test_portal_sampler.py`、`test_portal_safety_certificate.py`、`test_portal_cache.py`、`test_corridor_loss.py`、`test_config_extends.py` | 新增 9 个测试文件 |
+| `scripts/build_gt_corridor_cache.py`、`build_portal_cache.py`、`audit_portal_geometry.py`、`train_portal_latent.py`、`evaluate_portal_latent.py`、`visualize_portal_latent.py` | 各 Stage 入口 |
+| `tests/` 9 个新文件 | §13.2 全部边界用例 + 模型/采样器/缓存/配置测试 |
 
-### 修改（源码，均为**加法/可关闭**）
+### 修改（均为加法/可关闭）
 
-| 文件 | 修改内容 | 默认行为是否改变 |
+| 文件 | 内容 | 默认行为 |
 | --- | --- | --- |
-| `src/gp_diffuser/training/losses.py` | `DEFAULT_LOSS_WEIGHTS` 增加 `lambda_corridor: 0.0` | 否（0 = 完全不构建该项） |
-| `src/gp_diffuser/training/dual_branch_trainer.py` | `_compute/ train_step/ eval_step/ fit` 增加可选 `corridor=` 与 `want_grad_ratio`；分支 A 走廊损失 + `r_g` 梯度量级日志；日志行增加 corr/rg | 否（`lambda_corridor=0` 或 `corridor=None` 时逐行等价） |
-| `src/gp_diffuser/config.py` | `load_config` 支持可选 `extends:` | 否（老配置无该键） |
-| `configs/base.yaml` | 新增 `loss_weights.lambda_corridor: 0.0`、`gt_corridor:`、`corridor_loss:` 三个块 | 否（全部关闭/惰性） |
-| `scripts/train_dual_branch.py` | `--lambda-corridor / --gt-corridor-split / --no-corridor / --corridor-grad-every` | 否（默认无参数=原行为） |
-| `src/gp_diffuser/models/__init__.py`、`training/__init__.py` | 导出新模块 | 否 |
+| `training/losses.py` | `lambda_corridor: 0.0` | 不变 |
+| `training/dual_branch_trainer.py` | 可选 `corridor=`、`r_g` 梯度量级日志、corr/rg 日志列 | 不变（`lambda_corridor=0` 或 `corridor=None` 时等价） |
+| `config.py` | 可选 `extends:` | 不变 |
+| `configs/base.yaml` | `loss_weights.lambda_corridor: 0.0`、`gt_corridor:`、`corridor_loss:` | 全部关闭/惰性 |
+| `scripts/train_dual_branch.py` | `--lambda-corridor / --gt-corridor-split / --no-corridor / --corridor-grad-every` | 不变 |
+| `scripts/train_portal_latent.py` | `--lambda-phys / --lambda-turn / --lambda-curv`；monitor 的 device 修复 | — |
+| `scripts/evaluate_portal_latent.py` | device 修复 | — |
+| `models/__init__.py`、`training/__init__.py` | 导出新模块 | 不变 |
 
-**未删除/未改动**：原有双路训练、安全特征注入分支、原主推理入口
-`ConditionalDiTSampler.sample`、ALM/QP/CPCG 历史代码、所有既有默认配置与
-checkpoint。
+未删除/未改动：原双路训练、安全特征注入分支、原主推理入口、ALM/QP/CPCG 历史代码、
+既有默认配置与 checkpoint。
 
 ---
 
-## 2. 关键实现要点
+## 2. 关键实现
 
-### 2.1 分支 A：走廊违规损失（方案 §2.3–§2.4）
+### 2.1 分支 A 走廊违规损失（§2.3–§2.4）
 
-* 预测 `x0` 经 codec **解码成真实曲线**后再均匀采样（`uniform_arclength_samples`
-  用累积弧长 + `searchsorted` 线性插值，可微，禁用把控制点当物理点）。
-* 采样点按**归一化进度** `s_j` 映射到唯一一个凸区域（区域表存
-  `progress_lo/progress_hi`，不假设等长）。
-* `v_j = max(0, max_k (a_k^T p_j - b_k)/||a_k||)`，`L_corridor = mean_j v_j^2`；
-  面法向在层内已单位化，实现里仍按范数归一化以兼容外部表。
-* `L_A = L_diff + λ_s L_smooth + λ_c w(t) L_corridor`，`w(t)=ᾱ_t`（可关）。
-* `r_g = ||∇θ(λ_c L_corridor)|| / ||∇θ L_diff||`，`corridor_loss.log_grad_ratio_every>0`
-  时按步记录（两次小图反向）。
-* GT 走廊**离线冻结**（`outputs/cache/gt_corridor_<split>.npz`），永不从预测轨迹
-  反建，杜绝循环依赖。
+* 预测 `x0` 经 codec **解码成真实曲线**再均匀采样（累积弧长 + `searchsorted` 线性插值，可微）。
+* 采样点按归一化进度 `s_j` 映射到唯一凸区域（表存 `progress_lo/hi`，不假设等长）。
+* `v_j = max(0, max_k (a_kᵀp_j − b_k)/‖a_k‖)`，`L_corridor = mean_j v_j²`，
+  `w(t)=ᾱ_t`（可关），`r_g = ‖∇θ(λ_c L_corridor)‖/‖∇θ L_diff‖` 按步记录。
+* GT 走廊离线冻结，永不从预测反建。`safety_margin` 在 GT 走廊里默认 **0**（默认 0.02
+  会把切面放到锚点后方，实测 45–69% 的 GT 锚点不在自己的区域里；改 0 后为 0%）。
 
-**两处必要的工程决定（均由实测驱动）**
+### 2.2 Portal 几何（§4、§8）
 
-1. `safety_margin` 在 GT 走廊里默认改成 **0**：用仓库默认 0.02 时，切面会被放到
-   锚点“后方”，导致 45–69% 的 GT 锚点不在自己的区域内（此时监督目标自相矛盾）；
-   改成 0 后为 0%。障碍膨胀已由数据集的 `robot_radius_cells` 承担。
-2. 采样点落在障碍内、区域面数不足、区域无界、锚点不在自身区域内 → 该样本走廊
-   记为 `invalid_region:i`，走廊项精确为 0（`ε=0`，梯度也为 0），绝不把坏走廊
-   当有效约束训练。
+* 相邻凸区域交集：两组半空间拼成多面体，用既有 `halfspaces_to_vertices`/`polygon_area`。
+* MVIE：`max log det B s.t. ‖B a_j‖ + a_jᵀc ≤ b_j − δ, B ⪰ εI`，CVXPY+CLARABEL；
+  返回后用 numpy **重算支撑残差**并要求正定。
+* `N_portal = K − 1` 动态；条件编码 `[c_x,c_y,a,b,cos2θ,sin2θ]`。
+* 交集空/退化/仅边/仅点接触 → 整条样本无效；bridge/skip 拒绝。
+* 证书：`P=[S,p_1..p_N,G]` 第 k 段必须落在 `C_k`（两端点 + 17 点抽样）。
 
-### 2.2 Portal 几何（方案 §4、§8）
+### 2.3 GT Portal 标签（§6）
 
-* 有序凸区域 → 相邻交集：`region_intersection` 直接把两组半空间拼成多面体，用
-  仓库既有 `halfspaces_to_vertices` 求顶点、`polygon_area` 求面积。
-* MVIE：`max log det B s.t. ||B a_j|| + a_j^T c ≤ b_j − δ, B ⪰ εI`，CVXPY +
-  CLARABEL；返回后**用 numpy 重算支撑残差**并要求 `B` 正定，容差外即判失败。
-* `N_portal = K − 1`，动态；无任何 63/64/127/128 硬编码。
-* 条件编码 `[c_x, c_y, a, b, cos2θ, sin2θ]`；完整 `(c_i, B_i)` 保留供仿射解码。
-* Portal 链路里 bridge 关闭、`region_stride=1`，且拒绝 `skipped_cells` /
-  `bridge_cell_count>0` 的走廊；交集空/退化/仅边接触/仅点接触一律使**整条样本无效**。
-* 几何证书：`P=[S,p_1..p_N,G]` 的第 k 段必须落在 `C_k` 内（两端点 + 17 点抽样），
-  报告 `worst_violation_scene`。
+线段–椭圆解析求交（`u(t)=B⁻¹(p(t)−c)` 的二次不等式），取区间中点；**单调游标**
+（`cursor_segment + cursor_t`）保证 `s_1<…<s_N`；`‖u_GT‖≤1+τ`；GT 未穿过某 Portal →
+`gt_portal_miss`（记录 miss 索引与最近距离），样本排除，**不投影、不跳过后续标签**。
 
-### 2.3 GT Portal 标签（方案 §6）
+### 2.4 分支 B（§5、§7）
 
-* 线段–椭圆求交解析解：`u(t)=B^{-1}(p(t)−c)`，`||u(t)||²≤(1+τ)²` 是关于 t 的二次式；
-  取区间中点作为物理点。
-* **单调游标**：`cursor_segment + cursor_t` 只能前进，`s_1<…<s_N` 由构造保证；
-  标签必须满足 `||u_GT||≤1+τ`。
-* GT 未穿过某 Portal → `gt_portal_miss`（记录 miss 索引与最近距离），样本排除，
-  **不投影、不跳过后续标签**。
-* `S∈C_0`、`G∈C_{K-1}` 用半空间残差检查，超出容差 → `start_outside_first_region`
-  / `goal_outside_last_region`。
-
-### 2.4 分支 B（方案 §5、§7）
-
-* 状态 `U_0∈R^{N×2}`，前向扩散沿用仓库 `NoiseSchedule.q_sample`；带噪状态不限
-  圆盘，只有干净标签与解码点限圆盘。
-* 网络：状态投影 `Linear(2→D)` + Portal 顺序 sincos + 椭圆特征 MLP + 起终点/朝向
-  条件 token（`N+2` 个条件 token）+ 复用 `DiTBlock`（自注意力全局交互、交叉注意力读
-  条件）。为避免“共享即暗示”，构造后**删除块内未使用的 Safety-Cross-Attention 与
-  gate**，checkpoint 里只有被训练的参数。
-* 输出头预测 `U_0`（zero-init ⇒ 未训练模型解码到 Portal 中心，即几何本身的“直行先验”）。
-* 损失：`L_x0 + λ_p L_phys + λ_t L_turn + λ_k L_curv`；`L_phys` 只用仿射解码（不投影）
-  以保留梯度；转角/曲率在完整折线上计算。
-* 采样：独立高斯噪声 → DDIM(x0) → 径向投影 `||u||≤1−ε` → `p_i=c_i+B_i u_i` →
-  `[S,p,G]` → 证书。
-* 训练用 `PortalCacheDataset` 只取“有效且 N 一致”的样本，并报告丢弃原因；
-  **不 padding 混批**。
+状态 `U_0∈R^{N×2}`；前向扩散用仓库 `NoiseSchedule.q_sample`；网络 = 状态投影 +
+Portal 顺序 sincos + 椭圆特征 MLP + 起终点/朝向 token（`N+2` 条件 token）+ 复用
+`DiTBlock`；zero-init 头 ⇒ 未训练即“Portal 中心直行先验”。损失
+`L_x0 + λ_p L_phys + λ_t L_turn + λ_k L_curv`，`L_phys` 只用仿射解码（不投影）保留梯度。
+采样：独立高斯 → DDIM(x0) → 径向投影 → 仿射解码 → 证书。
 
 ---
 
 ## 3. 实际使用的配置与 checkpoint
 
+```yaml
+portal.guide:  {timestep: 2, steps: 12, seed: 0}     # t_g=2（§4.2 扫描）
+portal.geometry:
+  cell_seed: "guide_anchor"                          # §4.2 根因修正
+  region: {obstacle_window_half: 0.30}               # 0.14 -> 0.30 减少退化 cell
+  mvie_margin_scene: 1.0e-3  mvie_tol_scene: 1.0e-4  mvie_solver: "CLARABEL"
+portal.corridor: {min_overlap_ratio: 1.0e-6}         # 精确交集测试才是否决点
+portal_loss_weights: {lambda_p: 1.0, lambda_t: 0.05, lambda_k: 0.01}
+```
+
 | 阶段 | 配置 | checkpoint |
 | --- | --- | --- |
-| 分支 A（走廊损失冒烟） | `configs/base.yaml` + CLI `--lambda-corridor 0.05 --corridor-grad-every 1` | 无（2 步冒烟，不落盘） |
-| Stage B（Portal 缓存） | `configs/portal_latent_v1.yaml`（= `k4p_160m_t12_c32` + Portal 块） | **冻结分支 A**：`outputs/checkpoints/k4p_t12_d4/last.pt` |
-| Stage C（分支 B 冒烟） | 同上 | `outputs/checkpoints/portal_smoke.pt`（1 epoch / 1 step，仅验证链路） |
-| Stage D（评估） | 同上 | `outputs/checkpoints/portal_smoke.pt` |
-
-`portal.guide = {timestep: 6, steps: 12, seed: 0}`；`N_portal = 63`（= 64 − 1）。
+| 冻结分支 A（Stage B 用） | `configs/portal_latent_v1.yaml` | `outputs/checkpoints/portal_stageA1/stageA1_final.pt`（λ_c=1.0，6 epoch 微调） |
+| 分支 A 基线 | 同上 | `outputs/checkpoints/k4p_t12_d4/last.pt` |
+| **分支 B（交付）** | 同上 | **`outputs/checkpoints/portal_branchB/portal_branchB_final.pt`** |
+| 分支 B 平滑加权对照 | λ_t=0.5 / λ_k=0.2 | `outputs/checkpoints/portal_branchB2/portal_branchB2_final.pt` |
 
 ---
 
-## 4. 命令与结果
+## 4. 命令与结果（Stage 1 → 5）
+
+### 4.1 Stage 1：GT 走廊缓存 + 分支 A 基线/对照训练
 
 ```powershell
-# 0) 环境
-E:\CondaEnvData\envs\GGMPC\python.exe -m pytest tests -q          # 238 passed
-
-# 1) Stage 1：分支 A 走廊损失（GT 走廊缓存 + 训练冒烟）
-python scripts/build_gt_corridor_cache.py --split train --size 8
-python scripts/train_dual_branch.py --steps 2 --batch-size 2 --size 4 --no-safety \
-    --lambda-corridor 0.05 --corridor-grad-every 1 --device cpu
-
-# 2) Stage 3：Portal 几何 + 标签缓存（冻结分支 A）
-python scripts/build_portal_cache.py --config configs/portal_latent_v1.yaml \
-    --dataset real --split train --limit 6 --device cpu \
-    --guide-checkpoint outputs/checkpoints/k4p_t12_d4/last.pt
-python scripts/audit_portal_geometry.py --config configs/portal_latent_v1.yaml --split train
-
-# 3) Stage 4：分支 B 训练（冒烟）
-python scripts/train_portal_latent.py --config configs/portal_latent_v1.yaml \
-    --split train --epochs 1 --batch-size 2 --steps 2 --device cpu \
-    --save outputs/checkpoints/portal_smoke.pt
-
-# 4) Stage 5：串联推理评估 + 可视化
-python scripts/evaluate_portal_latent.py --config configs/portal_latent_v1.yaml \
-    --split train --checkpoint outputs/checkpoints/portal_smoke.pt --limit 2 --device cpu
-python scripts/visualize_portal_latent.py --config configs/portal_latent_v1.yaml \
-    --split train --index 0 --checkpoint outputs/checkpoints/portal_smoke.pt
+python scripts/build_gt_corridor_cache.py --config configs/portal_latent_v1.yaml --dataset real --split train
+python scripts/train_dual_branch.py --config configs/portal_latent_v1.yaml --dataset real \
+  --real-split train --resume outputs/checkpoints/k4p_t12_d4/last.pt --epochs 6 --steps 0 \
+  --batch-size 4 --device cuda --lambda-corridor <λ> \
+  --ckpt-dir outputs/checkpoints/portal_stageA<n> --tag stageA_corr<n>
 ```
 
-### 结果（实测）
-
-**(a) 分支 A 走廊损失冒烟（`--no-safety` 单分支）**
-
-```
-loss 0.3831 | u 0.0941 bnd 0.4833 sm 1.1286 crv 0.1504
-loss_corridor 0.009836    r_g = 0.002177        (corridor_grad_ratio)
-trainable_parameters 55,662,350
-```
-
-走廊项梯度量级约为主扩散项的 **0.2%**，符合方案 §2.4 “安全辅助项明显低于主项”的要求。
-GT 走廊缓存 8/8 样本有效（`num_regions=64`）。
-
-**(b) Stage B 缓存（6 样本、冻结分支 A）**
-
-| status | 数量 |
+| 项 | 结果 |
 | --- | --- |
-| `ok` | 2 |
-| `gt_portal_miss` | 1 |
-| `empty_corridor:overlap_below_threshold` | 3 |
+| GT 走廊缓存（train 3850） | **3847 有效（99.92%）**，64 区域/样本，最多 25 面；3 个 `invalid_region` |
+| λ_c=0.05，6 epoch | `L_corridor≈8e-4`，`r_g≈0.0018`；**引导质量反而变差**（门控 7/20 → 弃用） |
+| λ_c=1.0，6 epoch | `r_g=0.758`（偏高）；主损失未崩（loss 0.051→0.019，`bnd/sm/crv` 稳定）；门控 cells 13/20 |
 
-有效样本 `N_portal = 63`，`max_mvie_residual ≤ 1e-3`（容差内）。
+结论：走廊损失能改善引导，但 6 epoch 内不足以把几何闭环率推到门控线；以 `λ_c=1.0`
+的 checkpoint 作为 Stage B 的冻结分支 A。
 
-**(c) Stage C 分支 B 冒烟**
+### 4.2 Stage 2：引导质量归因（本轮**核心发现**）
 
+**(a) `t_g` 扫描 + GT 上界**（10 个 val 样本，geometry 固定）
+
+| 引导来源 | corridors ok | portals ok | GT 标签 ok | GT 覆盖率 |
+| --- | --- | --- | --- | --- |
+| 分支 A `t_g=0`（完整去噪） | 6/10 | 6/10 | 6/10 | 0.60 |
+| 分支 A `t_g=2` | 6/10 | 6/10 | 6/10 | 0.60 |
+| 分支 A `t_g=4` | 6/10 | 6/10 | 6/10 | 0.60 |
+| 分支 A `t_g=6` | 6/10 | 6/10 | 5/10 | 0.54 |
+| 分支 A `t_g=8` | 6/10 | 6/10 | 6/10 | 0.60 |
+| **GT 路径（上界）** | **10/10** | **10/10** | **10/10** | **1.00** |
+
+**(b) 失效根因**（不是几何参数）：在失败索引处
+* 两个 cell 中心之一/两者的 `occupancy` 采样值 = **1.0（落在障碍格内）**；
+* 把半空间右端项放宽到 0.02 scene（1.6 m）交集才出现面积 → 两 cell **真的被障碍分隔**；
+* `ellipse_axis_min` 0.0008→0.05 可把“细缝 cell”数量清零，但**失败样本与索引一个不变**；
+* `obstacle_window_half` 0.14→0.30 让退化 cell 0.8→0.3，闭环率仍 6/10。
+
+即：**分支 A 引导轨迹贴墙 → PathSafe 椭圆中心漂进障碍 → 以它为种子的局部区域退化 →
+有序链断裂**（方案 §3.2/§14 Stage 2 描述的病）。
+
+**(c) 两个合规改进（本轮落地）**
+1. `cell_seed: "guide_anchor"`：用**引导路径锚点**作局部区域种子、PathSafe 椭圆只作度量
+   （同一 `EllipseRegionBuilder` 原语，`build_safety_corridor(centers=...)` 的另一种参数），
+   消除“中心漂进障碍”；
+2. `region.obstacle_window_half: 0.30`：减少退化 cell；
+3. 修正 PathSafe 输入契约：喂 `dataset.path_points=128` 点而非 cell 数。
+
+**(d) 门控（方案 §14 Stage 3）实测保留率**
+
+| 数据 | 样本 | 有效 | 保留率 | 有效样本 GT 覆盖率 |
+| --- | --- | --- | --- | --- |
+| val（前 200） | 200 | 71 | **35.5%** | — |
+| train（前 1200） | 1200 | 827 | **68.9%** | **1.000（min 1.000）** |
+
+> **门控结论（如实记录）**：保留率 68.9%（train）**未达到**方案 §14 Stage 3 的完整门控
+> （本轮把“过低”的判据设为保留率 ≥0.9 且覆盖率 ≥0.95）。但**每个有效样本的 GT Portal
+> 覆盖率都是 100%**、MVIE 残差在容差内、`N=63` 完全一致、起终点均在首尾区域内——即
+> “只要几何成立，标签就完整可信”。按用户明确指令继续训练分支 B，并标注：
+> **交付 checkpoint 未通过 §14 Stage 3 的保留率门控**，其结果应视为可行性验证。
+
+### 4.3 Stage 3：Portal 缓存审计（train，1200 样本）
+
+```powershell
+python scripts/audit_portal_geometry.py --config configs/portal_latent_v1.yaml --split train
 ```
-branch B: 48,338,690 trainable parameters | N=63 portals | steps=12
-loss 0.4285 (x0 0.4269 phys 2.2e-06 turn 0.0297 curv 0.0156)
-|p−p_GT| 0.1156 scene   |u| 0.8984   skipped_steps 0   weights_finite true
-[monitor] certificate pass rate 1.000
-```
-
-（1 步之后指标不代表收敛，只证明：损失有限、梯度有限、独立 checkpoint 可写、采样
-+ 证书链路可跑。）
-
-**(d) Stage D 评估（未训练模型，2 样本）**
 
 | 指标 | 值 |
 | --- | --- |
-| `portal_x0_mse` | 0.4224 |
-| `portal_point_error_scene` | 0.1147 |
-| `portal_containment_rate` | **1.000** |
-| `certificate_ok`（逐段凸区域证书） | **1.000** |
-| `certificate_worst_violation_scene` | 0.0 |
-| `occupancy_collision_rate`（独立 512 点） | **0.0** |
-| `path_length_diff` | −0.0032 scene |
-| `inference_s` | 0.329 s / 样本（CPU） |
+| 有效 / 总数 | 827 / 1200 |
+| `N_portal` 众数 / 最小 / 最大 | 63 / 63 / 63 |
+| GT 覆盖率 均值 / 最小 | **1.000 / 1.000** |
+| MVIE 最大支撑残差 | −1.0e-3（容差内；负值=完全在内部） |
+| 交集面积中位数 | 0.092 scene² |
+| 起点 / 终点半空间残差最大 | −0.0246 / −0.0213（均在区域内） |
+| 引导阶段耗时 | 0.044 s/样本 |
+| 主要失败 | `gt_portal_miss` 114；`empty_corridor:overlap_below_threshold:*` 258；`portal_invalid:mvie_*` 1 |
 
-### 测试
+### 4.4 Stage 4：分支 B 训练
 
+```powershell
+python scripts/train_portal_latent.py --config configs/portal_latent_v1.yaml \
+    --split train --epochs 100 --batch-size 8 --device cuda --monitor-samples 4 \
+    --save outputs/checkpoints/portal_branchB/portal_branchB_final.pt
 ```
-238 passed, 1 skipped, 3 errors（tmp_path 相关，环境问题）
-```
 
-3 个 error 均为 **沙箱环境** 问题（pytest `tmp_path`/`mkdtemp` 目录在本环境返回
-`WinError 5`），与本方案无关；已用等价脚本（`os.makedirs` 临时目录）逐条验证其断言
-全部成立（checkpoint 版本门、NaN checkpoint 拒绝、stale 缓存拒绝）。
+| 项 | 结果（交付 checkpoint） |
+| --- | --- |
+| 参数量 / 状态 | 48,338,690 / `U∈R^{63×2}`，x0 prediction |
+| 步数 / 耗时 / 跳过 | **10,400 步（100 epoch） / 747 s / 0** |
+| `loss_x0` | 0.42（初）→ **0.023–0.039** |
+| `loss_phys` | ~2e-7（按 scene² 归一化后） |
+| `loss_turn` / `loss_curv` | ~0.62–0.88 / ~0.08–0.17 |
+| 训练期 `｜p−p_GT｜` | 0.036 scene（≈2.9 m @80 m/unit） |
+| 训练期 monitor（每 epoch 4 样本采样+证书） | **证书通过率 1.000**，物理误差 0.066→**0.042** 单调下降 |
 
-新增测试覆盖方案 §13.2 的全部条目：正面积相交 / 仅边接触 / 仅点接触 / 完全不重叠 /
-退化多边形 / MVIE 求解失败 / 半空间支撑残差 / 椭圆中心与矩阵解码 / GT 线段相交与
-不相交 / GT Portal 顺序单调 / 起终点归属 / 证书通过与否 / 拒绝 bridge 与 skip。
+**平滑权重对照（λ_t=0.5、λ_k=0.2，同样 100 epoch / 10,400 步）**
+
+| 指标 | λ_t=0.05 / λ_k=0.01（交付） | λ_t=0.5 / λ_k=0.2（对照） |
+| --- | --- | --- |
+| `portal_x0_mse` | **0.053** | 0.119 |
+| Portal 点误差（scene） | **0.036** | 0.071 |
+| 平均转角 | 60.9° | **49.3°** |
+| 路径长度差（scene） | **+0.861** | +1.782 |
+| 证书通过率 / 碰撞率 | 1.000 / 0.0 | 1.000 / 0.0 |
+
+结论：加大平滑权重只换来 11° 的转角改善，代价是位置精度退化 2.3 倍、路径更长 →
+**交付默认权重**。
+
+### 4.5 Stage 5：串联推理评估（100 个有效 train 样本，交付 checkpoint）
+
+| 指标 | 值 |
+| --- | --- |
+| `portal_x0_mse` | 0.0531 |
+| Portal 点误差（scene / ≈m） | 0.0359 / ≈2.9 m |
+| Portal 椭圆包含率（投影后 `‖u‖≤1`） | **1.000** |
+| **逐段凸区域几何证书通过率** | **1.000**（`worst_violation = 0.0`） |
+| **独立 Occupancy 碰撞率（512 点）** | **0.000** |
+| 路径长度（scene） / 与 GT 差 | 1.824 / **+0.861** |
+| 平均 / 最大转角 | 60.9° / 176.8° |
+| 平均 / 最大曲率 | 60.9 / 500.8 |
+| 推理耗时 | 0.096 s/样本（GPU，12 步 DDIM） |
 
 ---
 
-## 5. 失败样本与原因统计（重要）
+## 5. 失败样本与原因统计
 
-| 数据集 | 样本 | 结果 |
-| --- | --- | --- |
-| 真实 k4p（`data/geopath_v1_k4p`），用 **GT 路径** 当引导 | 6 | 6/6 有效，**GT Portal 覆盖率 = 1.000**，`max_mvie_residual=-1e-3`，`S` 均在首区域 |
-| 真实 k4p，用 **冻结分支 A 预测** 当引导（`t_g=6`） | 6 | 2 有效 / 1 `gt_portal_miss` / 3 相邻凸区域不相交 |
-| 合成数据（`SyntheticTrajectoryDataset`），用 GT 当引导 | 8 | 1 有效，平均覆盖率 0.467 |
+| 阶段 | 统计 |
+| --- | --- |
+| GT 走廊（train 3850） | 3847 ok / 3 `invalid_region:i` |
+| Portal 缓存（train 1200） | 827 ok / 114 `gt_portal_miss` / 258 `empty_corridor:overlap_below_threshold:i` / 1 `portal_invalid:mvie_20:SCS:optimal_inaccurate` |
+| Portal 缓存（val 200） | 71 ok / 保留率 35.5% |
+| 分支 A 门控（λ_c=1.0，val 20） | corridors 13/20、labels 12/20 |
+| 分支 A 门控（λ_c=0.05，val 20） | corridors 7/20（比基线差 → 弃用） |
 
-结论与判断：
-
-1. **几何链路本身正确**：在真实地图上、条件与目标一致时（GT 当引导）覆盖率为 100%，
-   MVIE 残差在容差内，证书 100% 通过。
-2. **合成地图不可用于该链路**：冻结的 PathSafe-EllipseNet 在合成场景上给出的是
-   分布外椭圆，区域序列自然不成链——这正是方案 §6.3 要求“先查几何、不要伪造标签”
-   的情形，脚本按要求判定样本无效并记录原因，而不是补桥/投影。
-3. **6 样本的 Stage B 抽样不足以判断分支 A 引导质量**（保留率 33%）。按方案
-   §14 Stage 3 的停止条件，**在扩大样本量之前不应开展分支 B 的真实训练**。
+所有失败**逐条记录原因**并排除，未做补桥、跳连或标签投影。
 
 ---
 
 ## 6. 可视化
 
-`outputs/figures/portal_sample_train_000.png`（`scripts/visualize_portal_latent.py`
-生成，2×3 面板对应方案 §13.4 的九项内容）：
+`outputs/figures/portal_sample_train_000.png`（2×3 面板，对应 §13.4 九项）：
+地图+起终+GT+**分支 A `t_g=2` 引导**、64 个有序凸区域、相邻交集、63 个 Portal MVIE 椭圆、
+GT Portal 标签（单调）、分支 B Portal 点、最终折线 + **证书 PASS**。
 
-1. 地图 + 起终点 + GT；
-2. 分支 A 在 `t_g=6` 的 x0 引导轨迹（洋红）；
-3. 64 个有序凸区域（青色）；
-4. 相邻交集（彩色填充）；
-5. 63 个 Portal MVIE 椭圆（绿色）；
-6. GT Portal 标签（黑点，沿 GT 单调分布）；
-7. 分支 B 生成的 Portal 点（红点）；
-8. 最终折线（红线）；
-9. 逐段证书结果（标题 PASS/FAIL，失败段加黑粗线）——本图为 PASS。
+图中可见：Portal 椭圆很大且彼此强重叠（交集面积大）→ 最终折线存在明显**锯齿**，
+与 §4.5 的转角/路径长度指标一致，是当前主要质量短板。
 
 ---
 
-## 7. 尚未解决的问题
+## 7. 尚未解决的问题（按优先级）
 
-1. **分支 B 尚未真正训练**：需要先用一个质量足够的冻结分支 A checkpoint，在
-   train split 上批量构建 Portal 缓存，并检查保留率与 GT 覆盖率（方案 §14 Stage 3
-   的门控）。本次只用 6 个样本验证了链路可跑。
-2. **保留率偏低（33%，6 样本）**：失败集中在 `overlap_below_threshold`（相邻凸区域
-   交集为空）。当前实现**故意不修复**（方案禁止桥接/跳连）；可选的正规解法是调整
-   `portal.guide.timestep` / 分支 A 的引导质量，或减小 `dataset.robot_radius_cells`
-   带来的区域收缩，均需在更大样本上做对照实验后决定。
-3. **`t_g` 尚未做扫描对比**：方案 §3.2 要求比较早/中/晚三个中间时刻与完整 DDIM 的
-   几何指标。`configs/portal_latent_v1.yaml` 里 `portal.guide.timestep` 可配置，
-   但本轮未跑扫描（受限于样本量）。
-4. **MVIE 凸区域偏大时椭圆可能远离路径**：真实数据上覆盖率 100%，但凸区域由窗口/
-   障碍面决定，若窗口很大，最大内接椭圆会铺满交集、偏离引导路径。本轮未改几何算法
-   （方案禁止另造算法），仅记录了该现象与度量方式（`gt_portal_coverage`、
-   `intersection_area`）。
-5. **分支 A 走廊损失未做“加/不加”对照训练**：只完成了 GT 走廊缓存 + 2 步冒烟
-   （`L_corridor` 有限、`r_g≈0.2%`）。方案 §13.1 的完整对照表需要完整训练轮次。
-6. **`corridor_loss` 的锚点数固定 64**：真实数据上 8/8 有效，但不同路径长度下区域
-   尺度不同；若要统一，应按数据集统计确定（方案 §4.4 的同一原则）。
+1. **折线锯齿 / 路径长度偏长（最重要）**：Portal 椭圆 = 交集的最大内接椭圆，交集很大
+   （中位 0.092 scene²）时椭圆也大，相邻 Portal 在各自椭圆内的横向摆动被放大 → 平均转角
+   ~61°、路径比 GT 长 0.86 scene（≈69 m）。加大 `λ_t/λ_k` 只在牺牲位置精度前提下小幅改善。
+   可行方向（需实验，本轮未做）：收紧几何（更小 `obstacle_window_half` + 更密锚点，减小
+   交集/椭圆尺寸同时保持相邻重叠）；给 `mvie_margin_scene` 加与锚点间距成比例的收缩；
+   或在状态层引入相邻点相关性建模（**属方案 §15 禁止的模型改动，需另行批准**）。
+2. **保留率 68.9%（train）/ 35.5%（val）未达门控**，根因是**分支 A 引导质量**（引导与 GT
+   平均差 ≈9 m，部分样本贴墙）。本轮只做了 6 epoch 走廊微调（λ 两档对照）；要真正达标需
+   完整 Stage 1 训练（更长、含 LR 调度与以本报告门控指标做模型选择）。
+3. **val/train 保留率差异大**（35.5% vs 68.9%）：train 缓存只建了前 1200 样本、val 用 200，
+   抽样偏差明显，需在完整 split 上重测。
+4. **未做完整规模缓存与训练**：缓存 1200（可扩到 3850）、分支 B 训练 10,400 步。
+5. **`t_g` 只在旧 checkpoint 上扫过**：λ_c=1.0 的 checkpoint 只测了 `t_g=2`。
+6. **MVIE 求解器回退**：1200 样本里 1 例 `SCS:optimal_inaccurate` 被判失败（符合“不达标
+   即无效”的契约），说明 CLARABEL 在该容差下偶尔回退，可考虑提高 `mvie_tol_scene` 或记录
+   回退计数。
+
+---
+
+## 8. 复现入口（本机实测，GPU）
+
+```powershell
+# 测试（238 passed / 1 skipped；3 个 tmp_path 用例因沙箱目录权限无法运行，已用等价脚本验证）
+E:\CondaEnvData\envs\GGMPC\python.exe -m pytest tests -q
+
+# Stage 1
+python scripts/build_gt_corridor_cache.py --config configs/portal_latent_v1.yaml --dataset real --split train
+python scripts/train_dual_branch.py --config configs/portal_latent_v1.yaml --dataset real \
+  --real-split train --resume outputs/checkpoints/k4p_t12_d4/last.pt --epochs 6 --steps 0 \
+  --batch-size 4 --device cuda --lambda-corridor 1.0 --ckpt-dir outputs/checkpoints/portal_stageA1
+
+# Stage 2 门控（保留率 / 覆盖率）
+python outputs/tmp/gate2.py outputs/checkpoints/portal_stageA1/stageA1_final.pt val 20 2
+
+# Stage 3
+python scripts/build_portal_cache.py --config configs/portal_latent_v1.yaml --dataset real \
+  --split train --limit 1200 --device cuda \
+  --guide-checkpoint outputs/checkpoints/portal_stageA1/stageA1_final.pt
+python scripts/audit_portal_geometry.py --config configs/portal_latent_v1.yaml --split train
+
+# Stage 4
+python scripts/train_portal_latent.py --config configs/portal_latent_v1.yaml --split train \
+  --epochs 100 --batch-size 8 --device cuda \
+  --save outputs/checkpoints/portal_branchB/portal_branchB_final.pt
+
+# Stage 5
+python scripts/evaluate_portal_latent.py --config configs/portal_latent_v1.yaml --split train \
+  --checkpoint outputs/checkpoints/portal_branchB/portal_branchB_final.pt --limit 100 --device cuda
+python scripts/visualize_portal_latent.py --config configs/portal_latent_v1.yaml --split train \
+  --index 0 --checkpoint outputs/checkpoints/portal_branchB/portal_branchB_final.pt
+```

@@ -65,9 +65,21 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--monitor-samples", type=int, default=4,
                         help="samples decoded + certified after every epoch")
+    parser.add_argument("--lambda-phys", type=float, default=None,
+                        help="override portal_loss_weights.lambda_p")
+    parser.add_argument("--lambda-turn", type=float, default=None,
+                        help="override portal_loss_weights.lambda_t")
+    parser.add_argument("--lambda-curv", type=float, default=None,
+                        help="override portal_loss_weights.lambda_k")
     opts = parser.parse_args()
 
     cfg = load(opts)
+    loss_weights = cfg.setdefault("portal_loss_weights", {})
+    for flag, key in ((opts.lambda_phys, "lambda_p"),
+                      (opts.lambda_turn, "lambda_t"),
+                      (opts.lambda_curv, "lambda_k")):
+        if flag is not None:
+            loss_weights[key] = float(flag)
     train_cfg = cfg.setdefault("portal_training", {})
     if opts.epochs is not None:
         train_cfg["epochs"] = int(opts.epochs)
@@ -110,7 +122,6 @@ def main() -> int:
         rows = []
         for i in range(min(int(opts.monitor_samples), len(dataset))):
             item = dataset[i]
-            batch = [item]
             out = sampler.sample(
                 item["centers"][None], item["matrices"][None],
                 item["features"][None], item["start_goal"][None],
@@ -118,12 +129,15 @@ def main() -> int:
                 heading_valid=item["heading_valid"][None], seed=0,
                 regions=[dataset.regions(dataset.sample_index(i))])
             certificate = out["certificates"][0]
+            gt_points = item["gt_points"].to(out["points"].device)
             rows.append({"index": int(item["index"]),
                          "certificate_ok": bool(certificate["ok"]),
                          "worst_violation_scene": float(
                              certificate["worst_violation_scene"]),
                          "physical_error_scene": float(torch.linalg.norm(
-                             out["points"][0] - item["gt_points"], dim=-1).mean())})
+                             out["points"][0] - gt_points, dim=-1).mean()),
+                         "latent_norm_max": float(torch.linalg.norm(
+                             out["latents"][0], dim=-1).max())})
         rate = float(np.mean([row["certificate_ok"] for row in rows])) if rows else 0.0
         print("[monitor] certificate pass rate %.3f | physical error mean %.5f"
               % (rate, float(np.mean([r["physical_error_scene"] for r in rows]))

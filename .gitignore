@@ -60,3 +60,4 @@ outputs/figures/portal_sample_*.png
 .pytest_tmp/
 pytest-cache-files-*/
 outputs/figures/training_curves_corr_smoke*.png
+outputs/figures/training_curves_stageA*.png

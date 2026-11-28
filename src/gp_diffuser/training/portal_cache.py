@@ -164,7 +164,14 @@ def build_portal_geometry(guide_curve_scene: torch.Tensor, occupancy: torch.Tens
 
     guide_scene = np.asarray(guide_curve_scene.detach().cpu().numpy(),
                              dtype=np.float64).reshape(-1, 2)
-    path_anchors = _resample_arclength(guide_scene, int(num_ellipses))
+    # PathSafe's input contract is a `dataset.path_points` polylines (128); the
+    # network resamples it to its own `num_queries` stations internally, so
+    # feeding the CELL COUNT here would silently coarsen the stations' arc-length
+    # parameterisation on a curved guide path.
+    path_points = int((cfg.get("dataset") or {}).get("path_points",
+                                                      _DEFAULT_PATH_POINTS))
+    path_anchors = _resample_arclength(guide_scene,
+                                       max(path_points, int(num_ellipses)))
     path_m = transform.to_meters(path_anchors)
 
     device = occupancy.device
@@ -190,8 +197,22 @@ def build_portal_geometry(guide_curve_scene: torch.Tensor, occupancy: torch.Tens
     region_cfg = dict((cfg.get("corridor") or {}).get("region") or {})
     region_cfg.update(dict(geometry_cfg.get("region") or {}))
     builder = EllipseRegionBuilder(occ_b.float(), region_cfg)
+    # SEED of the ordered convex cells.  ``build_safety_corridor`` takes the
+    # seeds as its ``centers`` argument and the ellipses as the METRIC, so both
+    # choices are the same shipped primitive; they only differ in what the local
+    # region is grown around:
+    #   "guide_anchor"  the point of the guide path (always on the route)
+    #   "ellipse_center" PathSafe's predicted ellipse centre (the main pipeline's
+    #                    convention, but it can drift into an obstacle when the
+    #                    guide path hugs a wall - measured: those cells degenerate
+    #                    and the chain breaks)
+    cell_seed = str(geometry_cfg.get("cell_seed", "guide_anchor"))
+    if cell_seed not in ("guide_anchor", "ellipse_center"):
+        raise ValueError("portal.geometry.cell_seed must be 'guide_anchor' or "
+                         "'ellipse_center', got %r" % (cell_seed,))
+    seeds = anchor_scene if cell_seed == "guide_anchor" else centers_scene
     corridor = build_safety_corridor(
-        builder, centers_scene, shape4_scene, anchors, gamma=None,
+        builder, seeds, shape4_scene, anchors, gamma=None,
         gamma_lengths=None, config=corridor_cfg)
 
     regions, failure = regions_from_corridor(corridor)

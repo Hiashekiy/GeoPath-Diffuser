@@ -123,11 +123,12 @@ def main() -> int:
         certificate = out["certificates"][0]
         path = out["path"][0].detach().cpu().numpy()
         predicted_points = out["points"][0]
-        gt_points = item["gt_points"]
+        gt_points = item["gt_points"].to(predicted_points.device)
+        gt_latents = item["latents_gt"].to(predicted_points.device)
         metrics = path_metrics(path)
         row = {
             "index": int(index),
-            "portal_x0_mse": float(((out["latents"][0] - item["latents_gt"]) ** 2)
+            "portal_x0_mse": float(((out["latents"][0] - gt_latents) ** 2)
                                    .mean()),
             "portal_point_error_scene": float(torch.linalg.norm(
                 predicted_points - gt_points, dim=-1).mean()),
