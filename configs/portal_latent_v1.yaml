@@ -56,7 +56,7 @@ portal:
     region:
       # measured on the k4p split: 0.14 -> 0.30 removes most degenerate
       # cells (tiny cells 0.8 -> 0.3 per sample)
-      obstacle_window_half: 0.30
+      obstacle_window_half: 0.15
   corridor:
     min_overlap_ratio: 1.0e-6      # any non-degenerate intersection; the exact
                                    # half-space test decides validity
@@ -86,6 +86,9 @@ portal_training:
   ckpt_dir: "outputs/checkpoints"
 
 portal_loss_weights:
-  lambda_p: 1.0                    # physical (affine-decoded) point error
-  lambda_t: 0.05                   # turn smoothing
-  lambda_k: 0.01                   # curvature
+  # 1e4 because L_phys is divided by s_scene^2 (=6400 for the 160 m data), so the
+  # raw value sits at ~2e-07 and a weight of 1 does nothing.  Measured: with
+  # lambda_p=1e4 the Portal point error drops 0.080 -> 0.046 scene.
+  lambda_p: 10000.0                    # physical (affine-decoded) point error
+  lambda_t: 0.5                   # turn smoothing
+  lambda_k: 0.1                   # curvature
