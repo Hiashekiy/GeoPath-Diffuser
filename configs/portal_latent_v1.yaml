@@ -85,10 +85,12 @@ portal_training:
   log_every: 10
   ckpt_dir: "outputs/checkpoints"
 
+# Spec-default weights on purpose.  Ablation (report 4.7, held-out val, same
+# geometry): raising lambda_p to 1e4 and lambda_t to 0.5 only moved the mean turn
+# 21.7 -> 17.4 deg while making the position error 27% worse and the path-length
+# difference 68% worse; lambda_p alone changed the turn by 0.9 deg.  The
+# smoothness comes from the geometry below, not from these weights.
 portal_loss_weights:
-  # 1e4 because L_phys is divided by s_scene^2 (=6400 for the 160 m data), so the
-  # raw value sits at ~2e-07 and a weight of 1 does nothing.  Measured: with
-  # lambda_p=1e4 the Portal point error drops 0.080 -> 0.046 scene.
-  lambda_p: 10000.0                    # physical (affine-decoded) point error
-  lambda_t: 0.5                   # turn smoothing
-  lambda_k: 0.1                   # curvature
+  lambda_p: 1.0                    # physical (affine-decoded) point error
+  lambda_t: 0.05                   # turn smoothing
+  lambda_k: 0.01                   # curvature
