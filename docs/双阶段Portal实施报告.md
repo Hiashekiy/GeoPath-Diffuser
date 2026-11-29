@@ -285,12 +285,44 @@ python scripts/train_portal_latent.py --config configs/portal_latent_v1.yaml \
 
 ## 6. 可视化
 
-`outputs/figures/portal_sample_train_000.png`（2×3 面板，对应 §13.4 九项）：
-地图+起终+GT+**分支 A `t_g=2` 引导**、64 个有序凸区域、相邻交集、63 个 Portal MVIE 椭圆、
-GT Portal 标签（单调）、分支 B Portal 点、最终折线 + **证书 PASS**。
+**图 1：预测全景** `outputs/figures/portal_predictions_val.png`
+（`scripts/visualize_portal_predictions.py --split val --num 6`）
 
-图中可见：Portal 椭圆很大且彼此强重叠（交集面积大）→ 最终折线存在明显**锯齿**，
-与 §4.5 的转角/路径长度指标一致，是当前主要质量短板。
+每个样本一格，画在同一个 scene 坐标系里、自动放大到路径区域：
+
+| 元素 | 含义 |
+| --- | --- |
+| 灰底 | Occupancy（障碍） |
+| 蓝虚线 | GT 路径 |
+| 洋红实线 | 分支 A 在 `t_g` 的引导 `P_guide` |
+| 青色细线（淡） | **PathSafe 预测椭圆** `(c_i, log a, log b, θ)` |
+| 灰色点线 | 有序凸区域 `C_i` 边界 |
+| 黄色填充 | **相邻凸区域交集** `O_i = C_i ∩ C_{i+1}` |
+| 绿色椭圆 | **Portal MVIE** `E_i = {c_i + B_i u}` |
+| 黑点 | GT Portal 标签 |
+| 红点 + 红线 | **分支 B 预测**的 Portal 点与最终折线 `[S,p1..pN,G]` |
+| 标题 | 样本号 / N / 证书 / 平均转角 / 路径长度（含 GT 对照）/ `|c|` / 椭圆半轴中位数 |
+
+实测（6 个 val 样本）：`cert=PASS` 全部通过、`Portal 点 100% 在椭圆内`、GT 覆盖率 1.0；
+平均转角 40–88°、路径长度 1.43–2.70 scene vs GT 0.87–1.49；**椭圆半轴中位数 0.18–0.22 scene
+（≈15–18 m）**——图中一眼可见椭圆远大于路径步长，这正是折线抖动的来源。
+
+**图 2：只画重叠区域与重叠区域椭圆** `outputs/figures/portal_overlaps_val.png`
+（`scripts/visualize_portal_overlaps.py --split val --num 6`）
+
+去掉路径与引导，只保留几何本体：
+
+* 每个交集 `O_i` 用 `viridis` 按**进度顺序**填充（深→浅表示行进方向）；
+* 每个 `E_i` 用黑线描出，中心打点，每 8 个标索引号；
+* 标题给出 `inter area median / min` 与 `semi-axis median`。
+
+实测（6 个样本）：`cells=64, N=63`；交集面积中位数 **0.162–0.178** scene²、最小值
+0.051–0.167（最小仍为正，说明链路无退化）；MVIE 半轴中位数 **0.184–0.222** scene
+（≈15–18 m）；`max_mvie_residual ≈ −1e-3`（完全在交集内部）。
+
+两张图共同说明：**几何证书成立（椭圆严格在交集内）**，但椭圆相对路径过于宽松，
+因此分支 B 在各自椭圆内落点时会左右摆动 → 锯齿。收紧几何（更小窗口 + 更密锚点）是
+下一步最直接的改进方向（见 §7.1）。
 
 ---
 
