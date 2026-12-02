@@ -144,6 +144,15 @@ clean_guidance:                      # CPCG: analytic corridor gradient on q0
   margin_scene: 0.0                  # corridor.safety_margin already applies
   guide_on_corridor_creation_step: true
   guide_every_step_after_creation: true
+  ellipse_tube:                      # select with clean_guidance.method: ellipse_tube
+    num_ellipses: 128
+    sample_points: 256
+    temperature: 0.02
+    rho_start: 1.5
+    rho_final: 1.0
+    gamma: 1.5
+    max_delta_m: 0.5                 # cap the proposed step before backtracking
+    diagnostics: false
 
 final_projection:                    # ONE terminal convex QP per sample
   enabled: true

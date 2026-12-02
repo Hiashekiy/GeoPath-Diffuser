@@ -150,7 +150,8 @@ def uniform_arc_length_params(codec: BSplineCodec, reference_controls,
 
     ``reference_controls`` is ``[C,2]`` (numpy / torch, any device).  Returns a
     dict with ``u [M]``, ``s [M]``, ``basis [M,C]``, ``length``, ``fallback`` and
-    ``fallback_reason``.
+    ``fallback_reason``. ``sample_progress`` gives the measured normalized arc length
+    at the returned parameters, including when the sampler falls back to uniform u.
 
     Two degenerate cases fall back to ``u_l = s_l = linspace(0,1,M)``:
 
@@ -199,7 +200,11 @@ def uniform_arc_length_params(codec: BSplineCodec, reference_controls,
     u_l = np.maximum.accumulate(np.clip(u_l, 0.0, 1.0))
     u_l[0], u_l[-1] = 0.0, 1.0
 
-    return {"u": u_l, "s": s_l, "basis": sample_basis_rows(codec, u_l),
+    sample_progress = s_l
+    if fallback_reason == "skewed_arc_length":
+        sample_progress = np.interp(u_l, u_grid, s_grid)
+    return {"u": u_l, "s": s_l, "sample_progress": sample_progress,
+            "basis": sample_basis_rows(codec, u_l),
             "length": total, "fallback": fallback_reason is not None,
             "fallback_reason": fallback_reason,
             "raw_max_u_gap": raw_gap,

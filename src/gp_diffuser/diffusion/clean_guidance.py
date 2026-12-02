@@ -1,6 +1,6 @@
-"""Clean-Prediction Constraint Guidance (CPCG) on uniform-arc-length samples.
+"""Clean prediction guidance and backtracking on frozen B-spline samples.
 
-The constraint cost is defined on the CLEAN B-spline controls the network just
+The half-space CPCG cost is defined on the CLEAN B-spline controls the network just
 predicted, never on the noisy state ``q_t``, and it is evaluated on ``M`` real
 curve samples of the frozen
 :class:`~gp_diffuser.safety.bspline_sample_constraints.BSplineSampleConstraintPack`::
@@ -54,6 +54,7 @@ from typing import Dict, Optional, Sequence, Tuple
 import torch
 
 from ..safety.bspline_sample_constraints import sample_pack_is_empty
+from .ellipse_tube_guidance import ellipse_tube_values
 
 __all__ = [
     "sample_constraint_values",
@@ -153,18 +154,30 @@ def clean_prediction_guidance(
     step_size: float = 10.0,
     margin_scene: float = 0.0,
     backtrack_factors: Optional[Sequence[float]] = None,
+    *,
+    ellipse_rho: Optional[float] = None,
+    max_delta_scene: Optional[float] = None,
 ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
     """One accepted descent step on the clean control polygon.
 
     ``step_size`` is the initial gradient step (scene units); backtracking over
     ``backtrack_factors`` shrinks an overshooting step, and only a trial with a
     STRICT decrease of ``J`` is accepted - otherwise ``q0`` comes back unchanged.
+    ``ellipse_rho`` selects the ellipse objective. The optional displacement cap
+    limits the direction and filters boundary-projected trials.
     """
     factors = tuple(float(a) for a in (backtrack_factors or DEFAULT_BACKTRACK_FACTORS))
-    empty = sample_pack_is_empty(pack)
-    if not empty:
-        pack = pack.to(device=q0.device, dtype=q0.dtype)
-    loss_before, grad, stats_before = constraint_loss_and_grad(q0, pack, margin_scene)
+    if ellipse_rho is None:
+        empty = sample_pack_is_empty(pack)
+        if not empty:
+            pack = pack.to(device=q0.device, dtype=q0.dtype)
+        loss_before, grad, stats_before = constraint_loss_and_grad(q0, pack, margin_scene)
+    else:
+        empty = False
+        loss_before, raw_before, grad = ellipse_tube_values(q0, pack, ellipse_rho,
+                                                           with_grad=True)
+        stats_before = violation_stats(raw_before[..., None], pack.valid[..., None],
+                                       loss_before.detach(), grad.norm(dim=(1, 2)))
     grad = grad.clone()
     if grad.shape[1] >= 2:
         grad[:, 0] = 0.0
@@ -177,6 +190,9 @@ def clean_prediction_guidance(
     # ---- descent direction (endpoints are hard conditions, not variables) ---
     direction = -float(step_size) * grad
     direction_max = direction.norm(dim=-1).amax(dim=-1)                # [B]
+    if max_delta_scene is not None:
+        scale = (max_delta_scene / direction_max.clamp_min(1e-12)).clamp(max=1.0)
+        direction = direction * scale[:, None, None]
     usable = has & (direction_max > 0.0)
 
     # ---- backtracking line search, per sample ------------------------------
@@ -192,8 +208,13 @@ def clean_prediction_guidance(
         trials += 1
         candidate = boundary_decoder(q0 + a * direction, start_goal, heading,
                                      heading_valid)
-        loss_try = _loss_at(candidate, pack, margin_scene)
+        loss_try = (_loss_at(candidate, pack, margin_scene) if ellipse_rho is None
+                    else ellipse_tube_values(candidate, pack, ellipse_rho)[0])
         improve = pending & (loss_try < best_loss)
+        if max_delta_scene is not None:
+            displacement = (candidate - q0).norm(dim=-1).amax(dim=-1)
+            tolerance = 8 * torch.finfo(q0.dtype).eps
+            improve = improve & (displacement <= max_delta_scene + tolerance)
         if bool(improve.any()):
             best = torch.where(improve[:, None, None], candidate, best)
             best_loss = torch.where(improve, loss_try, best_loss)
@@ -202,7 +223,11 @@ def clean_prediction_guidance(
 
     q0_guided = torch.where(accepted[:, None, None], best, q0)
 
-    if empty:
+    if ellipse_rho is not None:
+        _, raw_after, _ = ellipse_tube_values(q0_guided, pack, ellipse_rho)
+        valid = pack.valid[..., None]
+        stats_after = violation_stats(raw_after[..., None], valid, best_loss.detach())
+    elif empty:
         stats_after = _empty_stats(q0)
     else:
         _, raw, valid = sample_constraint_values(q0_guided, pack, margin_scene)
@@ -230,4 +255,8 @@ def clean_prediction_guidance(
         "backtrack_trials": torch.full_like(zero, float(trials)),
         "guidance_applied": accepted,
     }
+    if ellipse_rho is not None:
+        stats["ellipse_mean_violation"] = (
+            torch.where(pack.valid, raw_after.relu(), 0.0).sum(dim=1)
+            / stats_after["valid_count"].clamp_min(1))
     return q0_guided, stats

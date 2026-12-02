@@ -461,6 +461,35 @@ def test_default_runs_the_whole_trained_table(pipeline, sample: object):
     assert out["frames"]["num_forwards"] == table
 
 
+def test_interpolated_ddim_grid_preserves_trained_noise_at_integer_times(pipeline):
+    trained = pipeline["schedule"].alphas_cumprod.cpu()
+    model_times, grid = sampler_mod.interpolate_ddim_grid(trained, 2 * len(trained) - 1)
+    assert model_times[1] == 0.5
+    torch.testing.assert_close(grid[::2], trained)
+    assert (grid.diff() < 0).all()
+
+
+def test_sampler_executes_fractional_model_timesteps(pipeline, sample):
+    sampler = pipeline["sampler"]
+    table = sampler.schedule.num_timesteps
+    item, _ = sample
+    occ, sdf, sg, hd, hv = _batch(item)
+    out = sampler.sample(occ, sdf, sg, heading=hd, heading_valid=hv,
+                         steps=table + 2, seed=0, safety_mode="map_only",
+                         interpolate_timesteps=True,
+                         record_control_forwards=(1, table + 1))
+    assert out["frames"]["num_forwards"] == table + 2
+    trace = out["steps_trace"]
+    assert trace[0]["model_timestep"] == table - 1
+    assert table - 2 < trace[1]["model_timestep"] < table - 1
+    assert trace[-1]["model_timestep"] == 0
+    assert torch.isfinite(out["trajectory_m"]).all()
+    snapshots = out["control_snapshots"]
+    assert set(snapshots) == {1, table + 1}
+    assert snapshots[1]["model_timestep"] == trace[1]["model_timestep"]
+    torch.testing.assert_close(snapshots[table + 1]["guided"], out["controls_unprojected"])
+
+
 def test_safety_geometry_is_built_at_the_configured_forward(pipeline, sample: object):
     """``sampling.geometry_forward`` places the one-shot geometry (0-based).
 

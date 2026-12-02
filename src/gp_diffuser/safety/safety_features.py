@@ -181,20 +181,23 @@ class SafetyConditionGenerator(nn.Module):
     def forward(self, occupancy: torch.Tensor, sdf: torch.Tensor,
                 path_xy: torch.Tensor, path_valid: Optional[torch.Tensor] = None,
                 features: Optional[Dict[str, torch.Tensor]] = None,
-                ray_features: Optional[Dict[str, torch.Tensor]] = None) -> Dict[str, torch.Tensor]:
+                ray_features: Optional[Dict[str, torch.Tensor]] = None,
+                *, num_queries: Optional[int] = None) -> Dict[str, torch.Tensor]:
         """``path_xy [B,128,2]`` (metres) -> ellipses at ``num_queries`` stations.
 
-        The ``num_queries`` stations are taken by arc length along the search
-        path, which is the same path the diffusion conditions see.
+        An explicit ``num_queries`` evenly spaces query stations by arc length
+        even when the input already has that many points. The default uses the
+        configured safety-token interface.
         """
         from .psenet_inputs import cast_rays
-        import numpy as np
-
         B = path_xy.shape[0]
         device = path_xy.device
-        query = resample_arclength(path_xy, self.num_queries)      # [B,Q,2]
+        count = self.num_queries if num_queries is None else int(num_queries)
+        query = resample_arclength(path_xy, count, force=num_queries is not None)
         if path_valid is None:
-            path_valid = torch.ones(B, self.num_queries, dtype=torch.bool, device=device)
+            path_valid = torch.ones(B, count, dtype=torch.bool, device=device)
+        elif path_valid.shape != (B, count):
+            raise ValueError("path_valid must have one value per query")
 
         if ray_features is None:
             lids, rvalids = [], []
@@ -239,6 +242,7 @@ class SafetyConditionGenerator(nn.Module):
             "ellipse_prob": out["prob"],
             "path": path_xy,                    # [B,128,2]
             "query": query,                     # [B,Q,2]
+            "query_progress": torch.linspace(0, 1, count, device=device),
             "valid": path_valid,
             "raw": out,
         }
@@ -264,10 +268,11 @@ def ellipse_shape4_to_scene(shape4_m: torch.Tensor, scene_scale: float) -> torch
     out[..., 0:2] = shape4_m[..., 0:2] - math.log(float(scene_scale))
     return out
 
-def resample_arclength(points: torch.Tensor, count: int) -> torch.Tensor:
+def resample_arclength(points: torch.Tensor, count: int, *, force: bool = False
+                       ) -> torch.Tensor:
     """Uniform arc-length resampling of ``[B,N,2]`` polylines to ``[B,count,2]``."""
     B, N, _ = points.shape
-    if N == count:
+    if N == count and not force:
         return points
     seg = torch.linalg.norm(points[:, 1:] - points[:, :-1], dim=-1)
     cum = torch.cat([torch.zeros(B, 1, device=points.device, dtype=points.dtype),

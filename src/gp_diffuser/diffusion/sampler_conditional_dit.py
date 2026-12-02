@@ -39,7 +39,7 @@ Post-review fixes (``docs/code_review_verification.md``) that still apply:
 from __future__ import annotations
 
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -53,6 +53,8 @@ from ..safety.collision_query import curve_collision_intervals
 from ..safety.local_regions import sample_pack_from_tables
 from ..safety.safety_features import ellipse_shape4_to_scene
 from .clean_guidance import clean_prediction_guidance
+from .ellipse_tube_guidance import (build_ellipse_tube, contraction_at_sigma,
+                                    ellipse_tube_values)
 from .schedule import NoiseSchedule
 
 MODES = ("map_only", "safety_only", "cpcg")
@@ -79,6 +81,16 @@ def pick_times(num_timesteps: int, steps: Optional[int]):
     if 0 not in times:
         times.append(0)
     return sorted(times)
+
+
+def interpolate_ddim_grid(alphas_cumprod: torch.Tensor, steps: int):
+    """Refine the trained grid using fractional model time and linear log SNR."""
+    train_steps = len(alphas_cumprod)
+    model_times = torch.linspace(0, train_steps - 1, steps, dtype=torch.float64)
+    lower, upper = model_times.floor().long(), model_times.ceil().long()
+    log_snr = torch.logit(alphas_cumprod.detach().cpu().double())
+    alpha = torch.lerp(log_snr[lower], log_snr[upper], model_times - lower).sigmoid()
+    return model_times.tolist(), alpha
 
 
 def ddim_step(q: torch.Tensor, q0_used: torch.Tensor, sqrt_ab: torch.Tensor,
@@ -260,7 +272,9 @@ class ConditionalDiTSampler:
                return_trace: bool = True,
                record_curves: bool = False,
                clean_guidance: Optional[bool] = None,
-               final_projection: Optional[bool] = None) -> Dict:
+               final_projection: Optional[bool] = None,
+               interpolate_timesteps: bool = False,
+               record_control_forwards: Sequence[int] = ()) -> Dict:
         """Full inference pipeline for a batch of scenes.
 
         ``occupancy`` ``[B,1,H,W]`` (1 = blocked, metres grid), ``sdf``
@@ -270,6 +284,10 @@ class ConditionalDiTSampler:
         ``"no_alm"`` / ``"full"`` are aliases of the last two).  ``clean_guidance``
         / ``final_projection`` override the corresponding config flag, which is
         what the paired A/B/C/D experiment needs (C = guidance without the QP).
+        ``interpolate_timesteps`` allows more inference steps than training grid
+        points, using fractional timestamps within the original training range.
+        ``record_control_forwards`` captures clean controls around guidance at
+        selected zero-based forwards, together with the frozen ellipse tube.
         """
         mode = resolve_mode(safety_mode)
         if seed is not None:
@@ -294,6 +312,18 @@ class ConditionalDiTSampler:
             "backtrack_factors", (1.0, 0.5, 0.25, 0.125, 0.0625)))
         guide_on_creation = bool(guide_cfg.get("guide_on_corridor_creation_step", True))
         guide_every_step = bool(guide_cfg.get("guide_every_step_after_creation", True))
+        ellipse_cfg = guide_cfg.get("ellipse_tube") or {}
+        ellipse_guidance = guide_cfg.get("method") == "ellipse_tube"
+        build_tube = guidance_on and (ellipse_guidance or ellipse_cfg.get("diagnostics", False))
+        rho_start = float(ellipse_cfg.get("rho_start", 1.5))
+        rho_final = float(ellipse_cfg.get("rho_final", 1.0))
+        gamma = float(ellipse_cfg.get("gamma", 1.5))
+        clip_m = float(ellipse_cfg.get("max_delta_m", 0.5))
+        if build_tube and not (np.isfinite([rho_start, rho_final, gamma]).all()
+                               and rho_start >= rho_final > 0 and gamma > 0):
+            raise ValueError("ellipse contraction requires rho_start >= rho_final > 0 and gamma > 0")
+        if guidance_on and ellipse_guidance and (not np.isfinite(clip_m) or clip_m <= 0):
+            raise ValueError("ellipse max_delta_m must be positive and finite")
 
         device = self.device
         occupancy = occupancy.to(device)
@@ -326,7 +356,16 @@ class ConditionalDiTSampler:
         q = torch.randn(B, C, 2, device=device, dtype=torch.float32)
         q = self.boundary(q, start_goal, heading, heading_valid)
         T = int(self.schedule.num_timesteps)
-        times = pick_times(T, steps) or list(range(T))
+        model_times = None
+        if interpolate_timesteps and steps > T:
+            model_times, alpha = interpolate_ddim_grid(self.schedule.alphas_cumprod, steps)
+            times = list(range(steps))
+            sqrt_ab = alpha.sqrt().to(device=device, dtype=torch.float32)
+            sqrt_1ma = (1.0 - alpha).sqrt().to(device=device, dtype=torch.float32)
+        else:
+            times = pick_times(T, steps) or list(range(T))
+            sqrt_ab = self.schedule.sqrt_alphas_cumprod.to(device).float()
+            sqrt_1ma = self.schedule.sqrt_one_minus_alphas_cumprod.to(device).float()
         reverse = list(reversed(times))
         # where the ONE-SHOT safety geometry is built (0-based forward index).
         # ``geometry_forward`` wins over the fraction when present: the search /
@@ -339,8 +378,7 @@ class ConditionalDiTSampler:
             k_safety = int(geometry_forward)
         k_safety = max(0, min(k_safety, len(reverse) - 1))
 
-        sqrt_ab = self.schedule.sqrt_alphas_cumprod.to(device).float()
-        sqrt_1ma = self.schedule.sqrt_one_minus_alphas_cumprod.to(device).float()
+        sigmas = (sqrt_1ma / sqrt_ab).cpu().tolist()
 
         safety_condition = None
         safety_memory = None
@@ -349,17 +387,23 @@ class ConditionalDiTSampler:
         safety_raw = None
         guide_scene = None
         pack = None
+        tube = None
+        tube_geometry = None
         corridor_info: Dict = {}
         search_stats: List[Dict] = []
         guidance_stats: List[Dict] = []
         per_step: List[Dict] = []
+        control_snapshots: Dict = {}
+        control_forwards = frozenset(record_control_forwards)
         search_failed = torch.zeros(B, dtype=torch.bool, device=device)
         local_cells = torch.zeros(B, dtype=torch.long, device=device)
 
         for i, t_cur in enumerate(reverse):
             t_prev = reverse[i + 1] if i + 1 < len(reverse) else -1
             use_safety = safety_condition is not None and mode != "map_only"
-            t_tensor = torch.full((B,), int(t_cur), device=device, dtype=torch.long)
+            model_t = t_cur if model_times is None else model_times[t_cur]
+            t_tensor = torch.full((B,), model_t, device=device,
+                                  dtype=torch.long if model_times is None else torch.float32)
 
             t_fwd = time.perf_counter()
             pred = self.model(q_t=q, t=t_tensor, map_context=map_context,
@@ -409,20 +453,33 @@ class ConditionalDiTSampler:
                     local_cells = safety_raw["local_cells"]
                     search_failed = safety_raw["search_failed"]
                     corridor_info = safety_raw["corridor_info"]
+                    if build_tube:
+                        t_tube = time.perf_counter()
+                        tube, tube_geometry = self._generate_ellipse_tube(
+                            occupancy, sdf, features, safety_raw, pred, ellipse_cfg)
+                        timing["ellipse_tube_s"] = time.perf_counter() - t_tube
                 use_safety = False   # the generating forward itself is map-only
 
             # ---- Step 3: CPCG on the clean prediction (no extra forward) ----
             q0_used = pred
             step_guide = None
-            guiding = (guidance_on and pack is not None
+            guide_pack = tube if ellipse_guidance else pack
+            guiding = (guidance_on and guide_pack is not None
                        and (guide_on_creation if creation_step
                             else (use_safety and guide_every_step)))
             if guiding:
                 t0 = time.perf_counter()
+                ellipse_options = {}
+                if ellipse_guidance:
+                    progress, rho = contraction_at_sigma(
+                        sigmas[t_cur], sigmas[reverse[k_safety]], sigmas[reverse[-1]],
+                        rho_start, rho_final, gamma)
+                    ellipse_options = {"ellipse_rho": rho,
+                                       "max_delta_scene": clip_m / self.transform.scale}
                 q0_used, guide_values = clean_prediction_guidance(
-                    pred, pack, self.boundary, start_goal, heading, heading_valid,
+                    pred, guide_pack, self.boundary, start_goal, heading, heading_valid,
                     step_size=step_size, margin_scene=margin_scene,
-                    backtrack_factors=backtrack)
+                    backtrack_factors=backtrack, **ellipse_options)
                 timing["clean_guidance_s"] = (timing.get("clean_guidance_s", 0.0)
                                               + time.perf_counter() - t0)
                 # eps_guided = eps_pred - sqrt(ab/(1-ab)) * delta, so the implied
@@ -432,6 +489,8 @@ class ConditionalDiTSampler:
                 accepted = guide_values["accepted"]
                 accepted_n = int(accepted.sum().item())
                 step_guide = {
+                    "forward": i, "t": int(t_cur), "model_timestep": model_t,
+                    "sigma": sigmas[t_cur],
                     "safe_loss_before": float(guide_values["safe_loss_before"].mean()),
                     "safe_loss_after": float(guide_values["safe_loss_after"].mean()),
                     "safe_loss_ratio": float(guide_values["safe_loss_ratio"].mean()),
@@ -462,14 +521,38 @@ class ConditionalDiTSampler:
                     "guidance_applied_masks": [
                         bool(v) for v in guide_values["guidance_applied"].cpu()],
                 }
+                if tube is not None:
+                    if not ellipse_guidance:
+                        progress, rho = contraction_at_sigma(
+                            sigmas[t_cur], sigmas[reverse[k_safety]], sigmas[reverse[-1]], 1, 1)
+                    _, raw, _ = ellipse_tube_values(q0_used, tube, 1.0)
+                    count = int(tube.valid.sum())
+                    violations = int(((raw > 0) & tube.valid).sum())
+                    step_guide.update(
+                        ellipse_progress=progress, ellipse_rho=rho,
+                        ellipse_sample_coverage=count / tube.valid.numel(),
+                        ellipse_violation_rate=violations / count if count else None,
+                        ellipse_containment=1 - violations / count if count else None,
+                        ellipse_mean_violation=float(
+                            torch.where(tube.valid, raw.relu(), 0.0).sum() / count)
+                        if count else None)
+                    if ellipse_guidance:
+                        step_guide["ellipse_active_mean_violation"] = (
+                            float(guide_values["ellipse_mean_violation"].mean()))
                 guidance_stats.append(step_guide)
 
             # ---- DDIM update (scheduler math unchanged) ---------------------
             q = ddim_step(q, q0_used, sqrt_ab, sqrt_1ma, int(t_cur), int(t_prev))
             q = self.boundary(q, start_goal, heading, heading_valid)
+            if i in control_forwards:
+                control_snapshots[i] = {"predicted": pred.detach().clone(),
+                                        "guided": q0_used.detach().clone(),
+                                        "t": int(t_cur), "model_timestep": model_t,
+                                        "sigma": sigmas[t_cur], "guidance": step_guide}
             if return_trace:
                 model_branch = "safety_conditioned" if use_safety else "map_only"
                 entry = {"forward": i, "t": int(t_cur), "t_prev": int(t_prev),
+                         "model_timestep": model_t,
                          "branch": "safety" if use_safety else "map_only",
                          "model_branch": model_branch,
                          "constraint_guidance_applied": step_guide is not None,
@@ -564,6 +647,9 @@ class ConditionalDiTSampler:
             "ellipses": (None if safety_raw is None else safety_raw["ellipse"]),
             "ellipse_centers_scene": (None if safety_raw is None
                                       else safety_raw["ellipse_centers_scene"]),
+            "ellipse_tube_geometry": tube_geometry,
+            "ellipse_tube": tube if control_forwards else None,
+            "control_snapshots": control_snapshots,
             "search_path_m": (None if safety_raw is None else safety_raw["search_path_m"]),
             "guide_trajectory_scene": guide_scene,
             "guide_trajectory_m": (None if guide_scene is None else torch.as_tensor(
@@ -608,8 +694,47 @@ class ConditionalDiTSampler:
             "timing": timing,
             "steps_trace": per_step,
             "frames": {"k_safety": k_safety, "num_forwards": len(reverse),
+                       "geometry_timestep": (int(reverse[k_safety])
+                                             if mode != "map_only" else None),
+                       "geometry_sigma": (sigmas[reverse[k_safety]]
+                                          if mode != "map_only" else None),
+                       "geometry_model_timestep": (
+                           (reverse[k_safety] if model_times is None
+                            else model_times[reverse[k_safety]]) if mode != "map_only" else None),
                        "safety_generated_once": bool(safety_condition is not None)},
         }
+
+    def _generate_ellipse_tube(self, occupancy, sdf, features, raw, reference, cfg):
+        from ..safety.ellipse_validation import validate_ellipses
+
+        rows = torch.where(~raw["search_failed"])[0]
+        count = int(cfg.get("num_ellipses", 128))
+        if count < 2:
+            raise ValueError("ellipse tube requires at least two ellipse queries")
+        prediction = self.safety_generator(
+            occupancy[rows], sdf[rows], raw["search_path_m"][rows],
+            features={key: value[rows] for key, value in features.items()},
+            num_queries=count)
+        full = np.zeros((len(reference), count, 6), dtype=np.float64)
+        valid = np.zeros((len(reference), count), dtype=bool)
+        diagnostics = [None] * len(reference)
+        res_m = self.transform.extent_m / self.transform.grid
+        occ = occupancy[:, 0].cpu().numpy()
+        for local, row in enumerate(rows.tolist()):
+            full[row], valid[row], diagnostics[row] = validate_ellipses(
+                prediction["ellipse"][local].cpu().numpy(),
+                prediction["valid"][local].cpu().numpy(), occ[row], res_m)
+        scene = full.copy()
+        scene[..., :2] = self.transform.to_scene(full[..., :2])
+        scene[..., 2:4] = self.transform.lengths_to_scene(full[..., 2:4])
+        valid_tensor = torch.as_tensor(valid, device=reference.device)
+        _, lookup_points = self._constraint_sample_cfg()
+        tube = build_ellipse_tube(
+            self.codec, reference, reference.new_tensor(scene), valid_tensor,
+            prediction["query_progress"], num_samples=int(cfg.get("sample_points", 256)),
+            lookup_points=lookup_points, temperature=float(cfg.get("temperature", 0.02)))
+        return tube, {"ellipses_m": full, "valid": valid, "diagnostics": diagnostics,
+                      "sample_count": int(tube.basis.shape[1])}
 
     # -------------------------------------------------------- safety generation
     @torch.no_grad()
