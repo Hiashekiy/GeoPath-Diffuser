@@ -1,0 +1,53 @@
+{
+  "root": "D:\\ProjectDirectory\\GeoPath-Diffuser\\data\\160m-k4p-c32q64",
+  "split": "val",
+  "checkpoint": "E:\\CondaEnvData\\envs\\GGMPC\\Lib\\site-packages\\ellipsenet\\assets\\checkpoints\\v3_best.pt",
+  "checkpoint_params": 5041093,
+  "n_trajectories": 150,
+  "n_stations": 19200,
+  "resolution_m": 0.625,
+  "re_inflate_m": 1.1,
+  "station_stride": 1,
+  "lidar_max_m": 8.0,
+  "exact_safe_rate": 0.9996354166666667,
+  "exact_collision_rate": 0.0003645833333333348,
+  "corridor_success_rate": 0.9733333333333334,
+  "continuity_pair_rate": 0.9998950131233596,
+  "border_violation_rate": 0.002864583333333333,
+  "centre_off_path_m": {
+    "mean": 1.22783887719037,
+    "p10": 0.3318185120820999,
+    "p50": 0.8846778869628906,
+    "p90": 2.628323364257813,
+    "p95": 3.5234781980514516,
+    "n": 19200
+  },
+  "adjacent_crowd_mean": 0.9242164352195583,
+  "adjacent_crowd_gt_half_rate": 0.9997375328083989,
+  "pred_area_m2": {
+    "mean": 105.0100809131066,
+    "p10": 101.2039794921875,
+    "p50": 109.13787078857422,
+    "p90": 112.8211067199707,
+    "p95": 112.91081352233887,
+    "n": 19200
+  },
+  "label_area_m2": {
+    "mean": 378.926809029064,
+    "p10": 157.0796356201172,
+    "p50": 393.7945556640625,
+    "p90": 551.8788452148438,
+    "p95": 630.7186279296875,
+    "n": 9359
+  },
+  "pred_to_label_area_p50": 0.277144193649292,
+  "exact_min_quadratic": {
+    "minq_mean": 854322916.9394805,
+    "minq_p10": 2.122542834412378,
+    "minq_p50": 1000000000.0,
+    "minq_p90": 1000000000.0,
+    "minq_p95": 1000000000.0,
+    "minq_n": 19200
+  },
+  "figure": "D:\\ProjectDirectory\\GeoPath-Diffuser\\outputs\\figures\\ellipse_160m_val_reinflate1p1.png"
+}
