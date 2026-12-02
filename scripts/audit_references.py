@@ -110,13 +110,14 @@ def audit_checkpoint() -> dict:
 def audit_feature_shapes() -> dict:
     """Load the network and verify the bottleneck / full feature shapes."""
     from gp_diffuser.config import load_config
+    from gp_diffuser.map_encoder.frozen_encoder import FrozenMapEncoder
     from gp_diffuser.safety.safety_features import load_pathsafe
     cfg = load_config(None)
     net = load_pathsafe(cfg, device="cpu")
     occ = torch.zeros(1, 1, 256, 256)
     sdf = torch.full((1, 1, 256, 256), 2.0)
     with torch.no_grad():
-        feats = net.encode_maps(occ, sdf)
+        feats = FrozenMapEncoder(net).encode(occ, sdf)
     shapes = {k: list(v.shape) for k, v in feats.items()}
     frozen = all(not p.requires_grad for p in net.parameters())
     return {"shapes": shapes, "all_parameters_frozen": frozen,

@@ -25,6 +25,7 @@ import torch.nn as nn
 
 from ..config import resolve_checkpoint
 from .psenet import PSENet
+from .psenet_adapter import PackageEllipseNet
 
 
 class PathSafeEllipseNet(PSENet):
@@ -116,13 +117,15 @@ class PathSafeEllipseNet(PSENet):
         return decoded
 
 
-def load_pathsafe(cfg: dict, device: str = "cpu", dtype=torch.float32) -> PathSafeEllipseNet:
+def load_pathsafe(cfg: dict, device: str = "cpu", dtype=torch.float32) -> PackageEllipseNet:
     """Load the trained PathSafe-EllipseNet (V3) weights.
 
-    The checkpoint carries its own ``cfg`` (the exact training config), so the
-    architecture is reconstructed from the checkpoint rather than guessed from
-    the YAML.  ``v3_best.pt`` is 5,041,093 parameters on ``base=24`` /
-    ``ch=128`` / ``depths=[1,1,1,1]``.
+    The weights default to the ones shipped with the installed ``pathsafe-ellipse``
+    package (``ellipsenet.assets.default_checkpoint``); ``map_encoder.checkpoint``
+    or ``ELLIPSENET_CHECKPOINT`` pin another file.  The checkpoint carries its own
+    ``cfg`` (the exact training config), so the architecture is reconstructed from
+    the checkpoint rather than guessed from the YAML.  ``v3_best.pt`` is 5,041,093
+    parameters on ``base=24`` / ``ch=128`` / ``depths=[1,1,1,1]``.
     """
     path = resolve_checkpoint(cfg)
     payload = torch.load(path, map_location="cpu", weights_only=False)
@@ -131,10 +134,9 @@ def load_pathsafe(cfg: dict, device: str = "cpu", dtype=torch.float32) -> PathSa
     model_cfg = payload.get("cfg")
     if not isinstance(model_cfg, dict) or "model" not in model_cfg:
         raise KeyError("checkpoint %s has no embedded config" % path)
-    # the network class comes from the vendored PathSafe-Ellipse package
-    from .psenet_vendor import VendoredEllipseNet
-    from ..vendor.ellipsenet.models.psenet import PSENet
-    core = PSENet(model_cfg)
+    # the network class comes from the installed pathsafe-ellipse package
+    from .psenet_adapter import PSENet as PackagePSENet
+    core = PackagePSENet(model_cfg)
     missing, unexpected = core.load_state_dict(payload["model"], strict=False)
     if missing or unexpected:
         raise RuntimeError(
@@ -144,7 +146,7 @@ def load_pathsafe(cfg: dict, device: str = "cpu", dtype=torch.float32) -> PathSa
     core.eval()
     for param in core.parameters():
         param.requires_grad_(False)
-    net = VendoredEllipseNet(core).to(device=device, dtype=dtype)
+    net = PackageEllipseNet(core).to(device=device, dtype=dtype)
     net.eval()
     for param in net.parameters():
         param.requires_grad_(False)
@@ -154,7 +156,7 @@ def load_pathsafe(cfg: dict, device: str = "cpu", dtype=torch.float32) -> PathSa
         "epoch": payload.get("epoch"),
         "step": payload.get("step"),
         "params": sum(p.numel() for p in net.parameters()),
-        "implementation": "vendor/ellipsenet (upstream PSENet)",
+        "implementation": "ellipsenet (pathsafe-ellipse package PSENet)",
     }
     return net
 
@@ -167,7 +169,7 @@ class SafetyConditionGenerator(nn.Module):
     gradient from the diffusion loss).
     """
 
-    def __init__(self, net: PathSafeEllipseNet, num_queries: int = 64,
+    def __init__(self, net: PackageEllipseNet, num_queries: int = 64,
                  res_m: float = 0.25, max_range_m: float = 9.0):
         super().__init__()
         self.net = net

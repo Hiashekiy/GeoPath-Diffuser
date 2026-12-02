@@ -10,7 +10,7 @@ import torch
 from gp_diffuser.diffusion import sampler_conditional_dit as sampler_mod
 from gp_diffuser.safety import qp_projection as qp_mod
 from gp_diffuser.training.dataset import SyntheticTrajectoryDataset
-from gp_diffuser.vendor.ellipsenet.models.resunet import ResUNet
+from ellipsenet.models.resunet import ResUNet
 
 
 def _batch(item):

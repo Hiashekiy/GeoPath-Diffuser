@@ -1,4 +1,4 @@
-"""Reproduce PathSafe-Ellipse's own ``visualize_grid`` evaluation with the vendored code.
+"""Reproduce PathSafe-Ellipse's own ``visualize_grid`` evaluation with the installed package.
 
 It runs **their** evaluation script end to end (their ``collect``, their
 ``exact_trajectory``, their ``build_polytopes``, their plotting/metrics) against
@@ -8,8 +8,8 @@ it so the numbers can be diffed directly.
 
 The only things this script supplies are the two paths the upstream config points
 at a machine that no longer exists (``data/trajectories`` and
-``data/distance_fields``), and the missing ``ellipsenet.data.dataset`` module
-(restored in ``vendor/ellipsenet/data/dataset.py``).
+``data/distance_fields``); the code itself is the installed ``pathsafe-ellipse``
+wheel (``import ellipsenet``).
 
 Usage::
 
@@ -26,9 +26,6 @@ from _bootstrap import PROJECT_ROOT, base_parser  # noqa: E402
 
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
-
-VENDOR = os.path.join(PROJECT_ROOT, "src", "gp_diffuser", "vendor")
-sys.path.insert(0, VENDOR)
 
 from ellipsenet.data.dataset import build_loader, load_index, split_by_group  # noqa: E402
 from ellipsenet.models.psenet import PSENet  # noqa: E402

@@ -17,11 +17,11 @@ import torch.nn as nn
 
 
 def _resunet_features(net, x):
-    """Bottleneck (`enc3` output) + full-resolution output of a vendored ResUNet.
+    """Bottleneck (`enc3` output) + full-resolution output of an ``ellipsenet`` ResUNet.
 
-    The vendored PathSafe-Ellipse `ResUNet.forward` returns only the final
-    tensor, so the bottleneck the DiT needs is captured with a forward hook
-    instead of re-implementing their encoder.
+    ``ellipsenet.models.resunet.ResUNet.forward`` (installed ``pathsafe-ellipse``
+    package) returns only the final tensor, so the bottleneck the DiT needs is
+    captured with a forward hook instead of re-implementing their encoder.
     """
     captured = {}
 

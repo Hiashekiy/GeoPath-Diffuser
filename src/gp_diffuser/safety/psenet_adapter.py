@@ -1,33 +1,29 @@
-"""Adapter around the *vendored* PathSafe-Ellipse network (their code, their weights).
+"""Adapter over the installed ``pathsafe-ellipse`` package (``import ellipsenet``).
 
-``src/gp_diffuser/vendor/ellipsenet`` is a verbatim copy of
-``references/PathSafe-Ellipse/ellipsenet``; the only added file is
-``vendor/ellipsenet/data/sdf.py`` (that package is gitignored upstream; the
-constants are restored from upstream's own manifest/report).
+The ellipse network is not copied into this repository any more: ``ellipsenet`` is
+a normal dependency (``pip install ./references/pathsafe_ellipse-3.0.0``), so the
+two ResUNets, the ray/point/path attention, the shape heads and the arg-max ray
+rule all come from the wheel.
 
 The rest of the pipeline expects ``net.predict_ellipses(batch)`` returning
-``{center, a, b, theta, prob, shape4}``, which is what this adapter exposes on top
-of their ``PSENet.forward`` + ``PSENet.decode_argmax``.  Nothing about the network
-is re-implemented: the argparse-max ray rule, the heads and the ResUNets are
-theirs.
-
-``features`` (the DiT's cached map features) is accepted for API compatibility
-but ignored: their forward runs its own encoders.
+``{center, a, b, theta, prob, shape4}``; that is the only thing added here, on top
+of their ``PSENet.forward`` + ``PSENet.decode_argmax``.  ``features`` (the DiT's
+cached map features) is accepted for API compatibility but ignored: their forward
+runs its own encoders.
 """
 from __future__ import annotations
 
-import os
 from typing import Dict, Optional
 
 import torch
 import torch.nn as nn
 
-from ..vendor.ellipsenet.models.psenet import PSENet, count_parameters
+from ellipsenet.models.psenet import PSENet, count_parameters
 
-__all__ = ["VendoredEllipseNet", "PSENet", "count_parameters"]
+__all__ = ["PackageEllipseNet", "PSENet", "count_parameters"]
 
 
-class VendoredEllipseNet(nn.Module):
+class PackageEllipseNet(nn.Module):
     """Their ``PSENet`` + the ``predict_ellipses`` call our pipeline uses."""
 
     def __init__(self, net: PSENet):

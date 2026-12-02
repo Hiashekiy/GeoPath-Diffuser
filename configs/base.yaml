@@ -16,9 +16,11 @@
 # ===========================================================================
 
 map_encoder:
-  source: "PathSafe-EllipseNet"
-  # resolved against references/PathSafe-Ellipse/checkpoints/v3_best.pt
-  checkpoint: "references/PathSafe-Ellipse/checkpoints/v3_best.pt"
+  source: "PathSafe-EllipseNet (pathsafe-ellipse package)"
+  # empty -> ellipsenet.assets.default_checkpoint() (weights shipped with the
+  # installed pathsafe-ellipse wheel; ELLIPSENET_CHECKPOINT overrides it).
+  # Set an explicit path to pin another checkpoint; a missing path is an error.
+  checkpoint: ""
   freeze: true
   eval_mode: true
   occupancy_encoder: true

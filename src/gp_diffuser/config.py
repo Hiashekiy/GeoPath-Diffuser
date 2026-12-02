@@ -69,18 +69,33 @@ def cfg_get(cfg: Dict[str, Any], dotted: str, default: Any = None) -> Any:
 
 
 def resolve_checkpoint(cfg: Dict[str, Any]) -> str:
-    """Absolute path of the PathSafe checkpoint, searching the references tree."""
-    rel = cfg_get(cfg, "map_encoder.checkpoint", "")
-    candidates = [
-        rel,
-        project_path(rel) if rel else "",
-        project_path("references", "PathSafe-Ellipse", "checkpoints", "v3_best.pt"),
-    ]
-    for candidate in candidates:
-        if candidate and os.path.exists(candidate):
-            return os.path.abspath(candidate)
-    raise FileNotFoundError(
-        "PathSafe-EllipseNet checkpoint not found; expected "
-        "references/PathSafe-Ellipse/checkpoints/v3_best.pt (config: "
-        "map_encoder.checkpoint)"
-    )
+    """Absolute path of the PathSafe-EllipseNet weights.
+
+    ``map_encoder.checkpoint`` wins when it is set: a path that does not exist is an
+    error, never a silent fallback (a typo would otherwise swap the weights without
+    a word).  Empty -> the ``pathsafe-ellipse`` package's own weights
+    (``ellipsenet.assets.default_checkpoint``, which honours ``ELLIPSENET_CHECKPOINT``
+    and ``ELLIPSENET_ASSETS``).
+    """
+    rel = str(cfg_get(cfg, "map_encoder.checkpoint", "") or "").strip()
+    if rel:
+        candidates = [rel, project_path(rel)]
+        for candidate in candidates:
+            if os.path.exists(candidate):
+                return os.path.abspath(candidate)
+        raise FileNotFoundError(
+            "PathSafe-EllipseNet checkpoint '%s' (config: map_encoder.checkpoint) does "
+            "not exist; clear that key to use the installed pathsafe-ellipse weights"
+            % rel)
+    try:
+        from ellipsenet.assets import default_checkpoint
+    except ImportError as exc:  # pragma: no cover - install error, not a code path
+        raise ImportError(
+            "map_encoder.checkpoint is empty and the pathsafe-ellipse package is not "
+            "installed: pip install ./references/pathsafe_ellipse-3.0.0") from exc
+    path = str(default_checkpoint())
+    if not os.path.isfile(path):
+        raise FileNotFoundError(
+            "pathsafe-ellipse is installed but ships no weights at %s; set "
+            "ELLIPSENET_CHECKPOINT or map_encoder.checkpoint" % path)
+    return os.path.abspath(path)

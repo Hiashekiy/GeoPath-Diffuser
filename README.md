@@ -87,7 +87,8 @@ src/gp_diffuser/
   map_encoder/           resunet.py（迁移）、frozen_encoder.py
   guidance/              Astar-Diffusion 全量迁移 + search.py 适配层
   safety/                psenet.py sampling.py convex_region.py safety_corridor.py bspline_constraints.py（迁移，
-                         训练/历史 Bezier 包）safety_features.py psenet_inputs.py local_regions.py
+                         训练/历史 Bezier 包）safety_features.py psenet_adapter.py（适配安装的
+                         pathsafe-ellipse 包）psenet_inputs.py local_regions.py
                          bspline_sample_constraints.py（新写，推理期均匀弧长采样包）qp_projection.py（新写）
   trajectory/            bspline.py（迁移）、dense_path.py
   diffusion/             schedule.py sampler_conditional_dit.py clean_guidance.py（新写）
@@ -115,6 +116,16 @@ cd D:\ProjectDirectory\GeoPath-Diffuser
 ```
 
 * 依赖（GGMPC 已全部具备）：`torch` / `numpy` / `scipy` / `pyyaml` / `matplotlib` / `pytest`。
+* **椭圆网络是安装的库，不是仓库里的副本**（`import ellipsenet`）：
+
+  ```powershell
+  & $py -m pip install --no-deps --no-build-isolation .\references\pathsafe_ellipse-3.0.0
+  & $py -m ellipsenet info     # 解析到的 config / 权重 / 样本数据
+  ```
+
+  权重随 wheel 安装（`ellipsenet/assets/checkpoints/v3_best.pt`，5,041,093 参数）；`ELLIPSENET_CHECKPOINT`
+  或 `configs/base.yaml` 的 `map_encoder.checkpoint` 可指向别的文件。两条 ResUNet、射线/点/路径注意力、
+  形状头与 arg-max 射线规则全部来自该库，本项目只保留适配层 `safety/psenet_adapter.py`。
 * 训练/推理加 `--device cuda`；不带该参数默认 `cpu`。
 * 系统默认的 `C:\Python314` 里 torch 是坏的（`DLL load failed`），不要用。
 * 设备一致性已由测试覆盖：`tests/test_cuda_device.py` 校验 codec buffer、heading、约束包、
@@ -127,8 +138,8 @@ cd D:\ProjectDirectory\GeoPath-Diffuser
 & $py scripts\setup_references.py --check   # 仅校验：分支、工作区 clean、checkpoint 5,041,093 参数 + sha256
 ```
 
-`setup_references.py` 退出码非 0 就说明参考环境不完整，后面所有命令都会因为缺
-`references/PathSafe-Ellipse/checkpoints/v3_best.pt` 而失败，**不要跳过这一步**。
+`setup_references.py` 退出码非 0 就说明参考环境不完整：`references/` 里的上游源码同时也是
+`pip install .\references\pathsafe_ellipse-3.0.0` 的来源，**不要跳过这一步**。
 
 ### 3.3 校验与测试
 
@@ -170,7 +181,7 @@ cd D:\ProjectDirectory\GeoPath-Diffuser
 ## 4. 配置要点（`configs/base.yaml`）
 | 段 | 关键值 | 说明 |
 |---|---|---|
-| `map_encoder` | `checkpoint: references/PathSafe-Ellipse/checkpoints/v3_best.pt`，`freeze: true` | 架构从 checkpoint 内嵌 `cfg` 重建，不猜 YAML |
+| `map_encoder` | `checkpoint: ""`（= 用 `pathsafe-ellipse` 包自带权重；填路径则固定到该文件，路径不存在报错），`freeze: true` | 架构从 checkpoint 内嵌 `cfg` 重建，不猜 YAML |
 | `map_condition` | `encoder_type: dual_adapter_residual_fusion`：occ/sdf 各一个 Adapter（Conv1x1+GN16+SiLU）→ concat 384 → 残差空间融合（DW3x3+PW1x1）→ 1024 token | 分辨率始终 32×32；不新增编码器 |
 | `diffusion` | DiT-S：`hidden_dim 384 / depth 12 / num_heads 6 / mlp_ratio 4`，`x0` 预测，`squaredcos_cap_v2`，`train_diffusion_steps 1000`（训练噪声表长度，**权重绑定**；推理步数由 `sampling.steps: 8` 控制） | 与 V5 无关 |
 | `diffusion.condition_fusion` | `separate_map_safety_cross_attention`：每层 SA → Map CA → Safety CA → MLP | Map CA 独立参数/LayerNorm，始终启用；Safety CA 只在安全模式执行 |

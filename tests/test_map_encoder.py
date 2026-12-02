@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import torch
 
-from gp_diffuser.vendor.ellipsenet.models.resunet import ResUNet
+from ellipsenet.models.resunet import ResUNet
 
 
 def test_bottleneck_and_full_shapes(pipeline, sample):

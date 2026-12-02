@@ -1,11 +1,12 @@
-"""Test + visualise the two vendored reference modules on the ORIGINAL data.
+"""Test + visualise the reference guidance module and the package ellipse network.
 
-Everything here runs the *upstream* code that we now vendor:
+Everything here runs upstream code:
 
 * guidance  -> ``vendor/field_guided_search`` (their ``GuidanceField``)
-* ellipses  -> ``vendor/ellipsenet`` (their ``PSENet``, checkpoint ``v3_best.pt``)
-* corridor  -> the same ``build_region_table`` the safety cache uses, fed with the
-  vendored ellipses
+* ellipses  -> the installed ``pathsafe-ellipse`` package (``ellipsenet.PSENet``,
+  weights from ``ellipsenet.assets.default_checkpoint()``)
+* corridor  -> the same ``build_region_table`` the safety cache uses, fed with
+  those ellipses
 
 and compares against the labels shipped with the data (``ellipse_ab`` /
 ``ellipse_angle`` / ``center_offset`` / ``path_xy``), which are exactly what the
