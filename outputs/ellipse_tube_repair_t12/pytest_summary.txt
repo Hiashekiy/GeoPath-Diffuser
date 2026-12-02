@@ -1,0 +1,27 @@
+环境：E:\CondaEnvData\envs\GGMPC\python.exe（Python 3.10.19, torch 2.9.1+cu126, CUDA RTX 4070）
+
+[1] 相关测试（本轮改动的全部依赖面）
+    $PY -m pytest tests/test_ellipse_tube_guidance.py tests/test_clean_guidance.py tests/test_inference_pipeline.py -q
+    -> 78 passed, 0 failed, 0 skipped  (25.53 s)
+
+[2] 全量测试
+    $PY -m pytest tests -q
+    -> 268 passed, 1 skipped, 3 errors  (86.55 s)
+
+    3 个 error 与本轮改动无关：都是 pytest 的 tmp_path fixture 在 DSH 沙箱下
+    无法 listdir 造成的 PermissionError（test_dual_branch_training::
+    test_checkpoint_refuses_non_finite_weights、test_network_structure::
+    test_checkpoint_version_gate、test_review_regressions::
+    test_cache_fingerprint_rejects_stale）。已在修改前的原始提交上复现同样的
+    错误（git stash 后单独运行 test_checkpoint_version_gate 仍是同一
+    PermissionError），因此不是本轮引入的失败。
+
+[3] 新增/扩展的单测（tests/test_ellipse_tube_guidance.py，28 项，全部通过）
+    - 并集能量：内部点能量为 0；legacy Soft-Min 会误报（对照）
+    - 等距 tie：确定性选左侧分支、梯度非零；legacy 加权平均梯度为 0
+    - 间隙点：能量为正、方向指向最近椭圆
+    - 单侧无效 station / 双侧无效 -> uncovered 且 coverage=0
+    - 最近点欧氏距离 vs 独立数值解（Nelder-Mead，5 组含 10:1 极端长短轴）
+    - 内部点距离恒为 0；旋转不变性；解析梯度 vs 中心差分
+    - rho 扩张与长度缩放（单位换算）
+    - 端点固定 + backtracking 能量不增；CPU/CUDA 一致且全 finite

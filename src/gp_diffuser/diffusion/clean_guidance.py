@@ -38,6 +38,14 @@ gradient; there is NO re-normalisation of the displacement to a fixed
 Backtracking is what keeps an overshooting step inside the corridor, so
 ``step_size`` must be re-scanned whenever the loss scale changes.
 
+An OPTIONAL displacement cap ``max_delta_scene`` is available and means exactly
+one thing for every energy (CPCG and the three ellipse energies alike)::
+
+    max_j || Q_j_new - Q_j_old ||_2 <= max_delta_scene      (one guidance call)
+
+``None`` disables the per-step cap, never the finite check, the fixed endpoints,
+the strict-decrease rule or the backtracking search.
+
 The guided clean prediction enters the sampler through the EXISTING ``q0_used``
 interface: the DDIM update rebuilds ``eps`` from ``(q_t, q0_used)``, so no extra
 forward, no extra noise and no extra scheduler math are needed.
@@ -54,7 +62,7 @@ from typing import Dict, Optional, Sequence, Tuple
 import torch
 
 from ..safety.bspline_sample_constraints import sample_pack_is_empty
-from .ellipse_tube_guidance import ellipse_tube_values
+from .ellipse_tube_guidance import ellipse_tube_energy
 
 __all__ = [
     "sample_constraint_values",
@@ -157,16 +165,30 @@ def clean_prediction_guidance(
     *,
     ellipse_rho: Optional[float] = None,
     max_delta_scene: Optional[float] = None,
+    ellipse_method: str = "softmin",
 ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
     """One accepted descent step on the clean control polygon.
 
     ``step_size`` is the initial gradient step (scene units); backtracking over
     ``backtrack_factors`` shrinks an overshooting step, and only a trial with a
-    STRICT decrease of ``J`` is accepted - otherwise ``q0`` comes back unchanged.
-    ``ellipse_rho`` selects the ellipse objective. The optional displacement cap
-    limits the direction and filters boundary-projected trials.
+    STRICT decrease of the energy is accepted - otherwise ``q0`` comes back
+    unchanged.
+
+    ``ellipse_rho`` selects the ellipse objective and ``ellipse_method`` which of
+    its energies (``softmin`` / ``union_gauge`` / ``exact_euclidean_union``).
+
+    ``max_delta_scene`` is the ONE displacement definition shared by CPCG and the
+    ellipse energies::
+
+        max_j || Q_j_new - Q_j_old ||_2 <= max_delta_scene
+
+    It clips the step DIRECTION before decoding and also filters the projected
+    trial (the boundary decoder can lengthen a step).  ``None`` disables the fixed
+    per-step clip only - the finite check, the fixed endpoints, the strict energy
+    decrease and the backtracking line search all stay.
     """
     factors = tuple(float(a) for a in (backtrack_factors or DEFAULT_BACKTRACK_FACTORS))
+    energy_before = None
     if ellipse_rho is None:
         empty = sample_pack_is_empty(pack)
         if not empty:
@@ -174,9 +196,11 @@ def clean_prediction_guidance(
         loss_before, grad, stats_before = constraint_loss_and_grad(q0, pack, margin_scene)
     else:
         empty = False
-        loss_before, raw_before, grad = ellipse_tube_values(q0, pack, ellipse_rho,
-                                                           with_grad=True)
-        stats_before = violation_stats(raw_before[..., None], pack.valid[..., None],
+        energy_before = ellipse_tube_energy(q0, pack, ellipse_rho,
+                                            method=ellipse_method, with_grad=True)
+        loss_before, grad = energy_before.loss, energy_before.grad
+        covered = ~energy_before.uncovered
+        stats_before = violation_stats(energy_before.raw[..., None], covered[..., None],
                                        loss_before.detach(), grad.norm(dim=(1, 2)))
     grad = grad.clone()
     if grad.shape[1] >= 2:
@@ -190,10 +214,18 @@ def clean_prediction_guidance(
     # ---- descent direction (endpoints are hard conditions, not variables) ---
     direction = -float(step_size) * grad
     direction_max = direction.norm(dim=-1).amax(dim=-1)                # [B]
+    raw_delta_max = direction_max.clone()
     if max_delta_scene is not None:
         scale = (max_delta_scene / direction_max.clamp_min(1e-12)).clamp(max=1.0)
         direction = direction * scale[:, None, None]
+    else:
+        scale = torch.ones_like(direction_max)
     usable = has & (direction_max > 0.0)
+    grad_nonzero = (grad.norm(dim=-1) > 0)
+    if grad.shape[1] >= 2:
+        grad_nonzero[:, 0] = False
+        grad_nonzero[:, -1] = False
+    grad_nonzero_fraction = grad_nonzero.to(q0.dtype).mean(dim=-1)
 
     # ---- backtracking line search, per sample ------------------------------
     accepted = torch.zeros(B, dtype=torch.bool, device=q0.device)
@@ -209,12 +241,15 @@ def clean_prediction_guidance(
         candidate = boundary_decoder(q0 + a * direction, start_goal, heading,
                                      heading_valid)
         loss_try = (_loss_at(candidate, pack, margin_scene) if ellipse_rho is None
-                    else ellipse_tube_values(candidate, pack, ellipse_rho)[0])
+                    else ellipse_tube_energy(candidate, pack, ellipse_rho,
+                                             method=ellipse_method,
+                                             with_grad=False).loss)
         improve = pending & (loss_try < best_loss)
         if max_delta_scene is not None:
             displacement = (candidate - q0).norm(dim=-1).amax(dim=-1)
             tolerance = 8 * torch.finfo(q0.dtype).eps
             improve = improve & (displacement <= max_delta_scene + tolerance)
+        improve = improve & torch.isfinite(loss_try)
         if bool(improve.any()):
             best = torch.where(improve[:, None, None], candidate, best)
             best_loss = torch.where(improve, loss_try, best_loss)
@@ -224,9 +259,11 @@ def clean_prediction_guidance(
     q0_guided = torch.where(accepted[:, None, None], best, q0)
 
     if ellipse_rho is not None:
-        _, raw_after, _ = ellipse_tube_values(q0_guided, pack, ellipse_rho)
-        valid = pack.valid[..., None]
-        stats_after = violation_stats(raw_after[..., None], valid, best_loss.detach())
+        after = ellipse_tube_energy(q0_guided, pack, ellipse_rho,
+                                    method=ellipse_method, with_grad=False)
+        covered = ~after.uncovered
+        stats_after = violation_stats(after.raw[..., None], covered[..., None],
+                                      best_loss.detach())
     elif empty:
         stats_after = _empty_stats(q0)
     else:
@@ -241,22 +278,45 @@ def clean_prediction_guidance(
         "safe_loss_ratio": torch.where(loss_before.detach() > 0,
                                        best_loss / loss_before.detach().clamp_min(1e-12),
                                        torch.ones_like(loss_before.detach())),
+        "energy_decrease": loss_before.detach() - best_loss,
         "max_violation_before": stats_before["max_violation"],
         "max_violation_after": stats_after["max_violation"],
         "violated_count_before": stats_before["violated_count"],
         "violated_count_after": stats_after["violated_count"],
         "grad_norm": stats_before["grad_norm"],
+        "grad_nonzero_fraction": grad_nonzero_fraction,
         "step_size": torch.full_like(zero, float(step_size)),
         "delta_rms_scene": delta_norm.square().mean(dim=-1).sqrt(),
         "delta_max_scene": delta_norm.amax(dim=-1),
+        "raw_delta_max_scene": raw_delta_max,
+        "applied_delta_max_scene": delta_norm.amax(dim=-1),
+        "clip_scale": scale,
         "accepted": accepted,
         "rejected": usable & ~accepted,
         "alpha": alpha,
+        "backtracking_alpha": alpha,
         "backtrack_trials": torch.full_like(zero, float(trials)),
+        "backtracking_count": torch.full_like(zero, float(trials)),
         "guidance_applied": accepted,
     }
+    if energy_before is not None:
+        covered_before = ~energy_before.uncovered
+        count = covered_before.sum(dim=-1).clamp_min(1)
+        stats.update({
+            "ellipse_coverage_fraction": energy_before.coverage_fraction,
+            "ellipse_uncovered_count": energy_before.uncovered.sum(dim=-1).to(zero.dtype),
+            "ellipse_nearest_branch_ties": energy_before.nearest_branch_ties.to(zero.dtype),
+            "ellipse_point_excess_max": torch.where(
+                covered_before, energy_before.raw, torch.zeros_like(energy_before.raw)
+            ).amax(dim=-1),
+            "ellipse_point_excess_mean": (
+                torch.where(covered_before, energy_before.raw.relu(),
+                            torch.zeros_like(energy_before.raw)).sum(dim=-1) / count),
+            "ellipse_violation_fraction": (
+                stats_before["violated_count"] / count.to(stats_before["valid_count"].dtype)),
+        })
     if ellipse_rho is not None:
         stats["ellipse_mean_violation"] = (
-            torch.where(pack.valid, raw_after.relu(), 0.0).sum(dim=1)
+            torch.where(~after.uncovered, after.raw.relu(), 0.0).sum(dim=1)
             / stats_after["valid_count"].clamp_min(1))
     return q0_guided, stats

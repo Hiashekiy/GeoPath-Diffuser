@@ -1,0 +1,36 @@
+# Ellipse-tube guidance repair experiments on the T=12 k4p model.
+#
+#   T=12 noise table, 12 DDIM forwards, checkpoint k4p_d2_t12_d4/d2_last.pt
+#
+# Inherits configs/k4p_160m_t12_c32.yaml, so nothing here changes the OLD
+# experiment: the legacy defaults (Soft-Min, ellipse_tube.max_delta_m=0.5) stay
+# exactly as the previous runs had them, and this file only ADDS the explicit
+# switches the repair study needs.  Every value below is overridden per run by
+# scripts/run_ellipse_tube_repair_experiments.py; the file is the documented
+# starting point and is what config_resolved.yaml is dumped from.
+extends: configs/k4p_160m_t12_c32.yaml
+
+sampling:
+  steps: 12                     # full trained table: 12 denoiser forwards
+  geometry_forward: 1           # 0-based -> human "Forward 2"
+
+clean_guidance:
+  method: ellipse_tube
+  # ONE displacement definition (metres) for CPCG and every ellipse energy:
+  #   max_j ||Q_j_new - Q_j_old||_2 <= max_delta_m   per guidance call
+  # Set to null to disable the cap (finite check / endpoints / backtracking stay).
+  max_delta_m: 0.5
+  ellipse_tube:
+    energy: exact_euclidean_union   # softmin | union_gauge | exact_euclidean_union
+    rho_start: 1.5
+    rho_final: 1.0
+    gamma: 1.5
+    temperature: 0.02             # only used by the legacy `softmin` energy
+    tie_break: left               # deterministic nearest-branch selection
+    min_coverage: 0.995           # below this the sample is a coverage failure
+    num_ellipses: 128             # the guidance tube (NOT the 64 DiT tokens)
+    sample_points: 256
+    diagnostics: true             # always build the tube, even for CPCG baselines
+
+diffusion:
+  train_diffusion_steps: 12

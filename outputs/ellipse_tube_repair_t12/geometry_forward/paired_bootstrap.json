@@ -1,0 +1,85 @@
+{
+  "baseline": "CPCG_forward2",
+  "rounds": 2000,
+  "clusters": 15,
+  "groups": {
+    "exact_euclidean_union_forward2": {
+      "pre_collision_rate": {
+        "delta_mean": -0.008864979122529692,
+        "ci95_low": -0.021457654672752423,
+        "ci95_high": -8.48114849622449e-05,
+        "p_two_sided": 0.021
+      },
+      "pre_min_clearance_m": {
+        "delta_mean": 0.25565781841439633,
+        "ci95_low": 0.13236265706010714,
+        "ci95_high": 0.4000222745652215,
+        "p_two_sided": 0.0
+      },
+      "pre_length_m": {
+        "delta_mean": 0.00250341360133118,
+        "ci95_low": -0.04951267612323552,
+        "ci95_high": 0.07383648516084604,
+        "p_two_sided": 0.946
+      },
+      "pre_mean_curvature": {
+        "delta_mean": 0.002477981092827533,
+        "ci95_low": 0.0008850034467915127,
+        "ci95_high": 0.005229806837702877,
+        "p_two_sided": 0.0
+      }
+    },
+    "exact_euclidean_union_forward4": {
+      "pre_collision_rate": {
+        "delta_mean": -0.009083675232562418,
+        "ci95_low": -0.02316205813604624,
+        "ci95_high": -0.00014253120084341652,
+        "p_two_sided": 0.02
+      },
+      "pre_min_clearance_m": {
+        "delta_mean": 0.26944459982765573,
+        "ci95_low": 0.1406897724123105,
+        "ci95_high": 0.41709423205094653,
+        "p_two_sided": 0.0
+      },
+      "pre_length_m": {
+        "delta_mean": -0.004573749076470494,
+        "ci95_low": -0.05023979711438083,
+        "ci95_high": 0.05902386101414266,
+        "p_two_sided": 0.816
+      },
+      "pre_mean_curvature": {
+        "delta_mean": 0.0024352578071811333,
+        "ci95_low": 0.0008380665215996956,
+        "ci95_high": 0.005128425748363885,
+        "p_two_sided": 0.0
+      }
+    },
+    "exact_euclidean_union_forward6": {
+      "pre_collision_rate": {
+        "delta_mean": -0.00837547487852356,
+        "ci95_low": -0.021571459258619967,
+        "ci95_high": 0.0002918710912774003,
+        "p_two_sided": 0.095
+      },
+      "pre_min_clearance_m": {
+        "delta_mean": 0.2508556253364523,
+        "ci95_low": 0.1261812309641818,
+        "ci95_high": 0.3936073063239475,
+        "p_two_sided": 0.0
+      },
+      "pre_length_m": {
+        "delta_mean": 0.00987236924633835,
+        "ci95_low": -0.028179051239687003,
+        "ci95_high": 0.05797204339953439,
+        "p_two_sided": 0.674
+      },
+      "pre_mean_curvature": {
+        "delta_mean": 0.0019573101180656227,
+        "ci95_low": 0.0004286441853366719,
+        "ci95_high": 0.0042607912780457,
+        "p_two_sided": 0.004
+      }
+    }
+  }
+}

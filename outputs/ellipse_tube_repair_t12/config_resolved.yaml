@@ -1,0 +1,193 @@
+alm:
+  constraint_tol: 0.001
+  correction_smooth_weight: 0.1
+  dense_verify_points: 512
+  enabled: false
+  inherit_dual_across_reverse_steps: false
+  inner_steps: 100
+  max_curve_step_scene: 0.05
+  mode: guided_bspline
+  proximity_weight: 1.0
+  rho: 5.0
+  step_size: 0.05
+clean_guidance:
+  backtrack_factors:
+  - 1.0
+  - 0.5
+  - 0.25
+  - 0.125
+  - 0.0625
+  ellipse_tube:
+    diagnostics: true
+    energy: exact_euclidean_union
+    gamma: 1.5
+    max_delta_m: 0.5
+    min_coverage: 0.995
+    num_ellipses: 128
+    rho_final: 1.0
+    rho_start: 1.5
+    sample_points: 256
+    temperature: 0.02
+    tie_break: left
+  enabled: true
+  guide_every_step_after_creation: true
+  guide_on_corridor_creation_step: true
+  margin_scene: 0.0
+  max_delta_m: 0.5
+  method: ellipse_tube
+  step_size: 20.0
+corridor:
+  bridge:
+    enabled: true
+    max_bridge_per_gap: 1
+  constraint_margin_scene: 0.0
+  local:
+    min_queries: 8
+    pad_queries: 4
+  min_overlap_ratio: 0.1
+  mode: trajsafe
+  region:
+    corridor_chunk_size: 512
+    ellipse_axis_max: 0.3
+    ellipse_axis_min: 0.0008
+    map_boundary_faces: true
+    obstacle_dilation: 0
+    obstacle_window_half: 0.14
+    safety_margin: 0.008
+  training_scope: full
+corridor_loss:
+  log_grad_ratio_every: 0
+  margin_scene: 0.0
+  sample_points: 256
+  time_weight: true
+dataset:
+  cache_dir: outputs/cache
+  extent_m: 160.0
+  grid: 256
+  min_geodesic_m: 40.0
+  path_points: 128
+  real_root: data/geopath_v1_k4p
+  res_m: 0.625
+  robot_radius_cells: 2
+  test_size: 8
+  train_size: 32
+  val_size: 8
+diffusion:
+  backbone: conditional_dit
+  beta_schedule: squaredcos_cap_v2
+  condition_fusion: separate_map_safety_cross_attention
+  depth: 4
+  dropout: 0.0
+  hidden_dim: 384
+  mlp_ratio: 4
+  num_controls: 32
+  num_heads: 6
+  prediction_type: x0
+  safety_residual_gate_init: 0.1
+  sampler: ddim
+  timestep_embedding: sinusoidal_mlp
+  timestep_modulation: adaln_zero
+  train_diffusion_steps: 12
+  variant: DiT-S
+dual_branch_training:
+  align_target: stop_gradient_safety_conditioned
+  enabled: true
+  joint_backward: true
+  map_only_branch: true
+  safety_conditioned_branch: true
+  same_noise_and_timestep: true
+  shared_diffusion_parameters: true
+  synchronous_forward: true
+evaluation:
+  collision_res_m: 0.05
+  figure_dir: outputs/figures
+  report_dir: outputs/reports
+  timings: true
+final_projection:
+  enabled: true
+  eps_abs: 1.0e-05
+  eps_rel: 1.0e-05
+  feasibility_tol_scene: 4.0e-05
+  max_iter: 10000
+  objective: identity_proximity
+  polish: true
+  solver: osqp
+gt_corridor:
+  min_faces: 3
+  num_regions: 64
+guidance:
+  alpha: 0.25
+  gamma: 0.5
+  inflation_cells: 0
+  lam: 0.01
+  num_sources: 64
+  path_points: 128
+  policy: B3_linear_fusion
+  projection_radius: 2
+  source_method: M0
+  weight: linear
+loss_weights:
+  lambda_align: 0.5
+  lambda_boundary: 0.2
+  lambda_c: 1.0
+  lambda_corridor: 0.0
+  lambda_curve: 0.15
+  lambda_safe: 0.15
+  lambda_smooth: 0.15
+  lambda_u: 1.0
+map_condition:
+  adapter_channels: 192
+  adapter_groups: 16
+  adapter_norm: group_norm
+  bottleneck_channels: 192
+  enabled: true
+  encoder_type: dual_adapter_residual_fusion
+  fusion_channels: 384
+  grid: 32
+  projection_dim: 384
+  spatial_fusion:
+    kernel_size: 3
+    type: depthwise_pointwise_residual
+map_encoder:
+  checkpoint: ''
+  eval_mode: true
+  freeze: true
+  occupancy_encoder: true
+  sdf_clip_m: 8.0
+  sdf_encoder: true
+  source: PathSafe-EllipseNet (pathsafe-ellipse package)
+  use_bottleneck: true
+  use_full_features_for_safety: true
+safety_condition:
+  add_modality_embedding: true
+  add_positional_encoding: true
+  build_corridor_only_near_collision: true
+  ellipse_embedding: mlp
+  ellipse_feature_dim: 6
+  enabled: true
+  num_ellipses: 64
+  path_tokens: false
+sampling:
+  arc_length_lookup_points: 1024
+  constraint_points: 256
+  dense_verify_points: 512
+  geometry_forward: 1
+  heading_tol_deg: 20.0
+  mid_forward_fraction: 0.5
+  reuse_safety_geometry: true
+  safety_generation: once_at_intermediate_step
+  seed: 0
+  steps: 12
+training:
+  batch_size: 4
+  ckpt_dir: outputs/checkpoints
+  collision_margin_m: 0.3
+  epochs: 1
+  grad_clip: 1.0
+  log_every: 10
+  lr: 0.0002
+  weight_decay: 0.0001
+trajectory:
+  curve_points: 128
+  degree: 3
+  num_controls: 32

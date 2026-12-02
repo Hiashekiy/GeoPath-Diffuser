@@ -1,0 +1,180 @@
+{
+  "steps": 12,
+  "energy": "exact_euclidean_union",
+  "energy_label": "E3_ExactEuclidean",
+  "max_delta_m": 4.0,
+  "geometry_forward": 1,
+  "criteria": {
+    "primary": "pre_qp_collision_free_rate",
+    "guards": [
+      "tube coverage ok",
+      "pre_collision_rate",
+      "pre_min_clearance_m",
+      "pre_length_m <= 1.1 x CPCG",
+      "pre_mean_curvature",
+      "runtime_s"
+    ]
+  },
+  "cap_ranking": [
+    {
+      "label": "exact_euclidean_union_delta_0.5",
+      "cap": 0.5,
+      "pre_free": 0.8333333333333334,
+      "pre_collision_rate": 0.05691187996468817,
+      "pre_min_clearance_m": 1.9673878907325346,
+      "pre_length_m": 93.31905222168454,
+      "pre_mean_curvature": 0.019086607784801816,
+      "pre_max_curvature": 0.212187161399474,
+      "applied_delta_max_m": 0.2456643675921331,
+      "raw_delta_max_m": 1.3342456036001693,
+      "clip_scale": 0.6622840808775051,
+      "runtime_s": 1.3600518833457802,
+      "cpcg_pre_free": 0.8333333333333334,
+      "cpcg_length_m": 93.32527127935198
+    },
+    {
+      "label": "exact_euclidean_union_delta_1.0",
+      "cap": 1.0,
+      "pre_free": 0.8333333333333334,
+      "pre_collision_rate": 0.049771421843596904,
+      "pre_min_clearance_m": 2.089595919640527,
+      "pre_length_m": 93.29785304214305,
+      "pre_mean_curvature": 0.019813488463156653,
+      "pre_max_curvature": 0.21620555908937847,
+      "applied_delta_max_m": 0.4714779539698694,
+      "raw_delta_max_m": 1.333912729608225,
+      "clip_scale": 0.7836623708717525,
+      "runtime_s": 1.3838718708478457,
+      "cpcg_pre_free": 0.8333333333333334,
+      "cpcg_length_m": 93.3062323155915
+    },
+    {
+      "label": "exact_euclidean_union_delta_2.0",
+      "cap": 2.0,
+      "pre_free": 0.875,
+      "pre_collision_rate": 0.03574257375971016,
+      "pre_min_clearance_m": 2.2861509462610576,
+      "pre_length_m": 93.27601298038839,
+      "pre_mean_curvature": 0.021253731756978495,
+      "pre_max_curvature": 0.23156817787778064,
+      "applied_delta_max_m": 0.8101578914463309,
+      "raw_delta_max_m": 1.3333213244206326,
+      "clip_scale": 0.9201352007856424,
+      "runtime_s": 1.3660804166671976,
+      "cpcg_pre_free": 0.8333333333333334,
+      "cpcg_length_m": 93.27611873774009
+    },
+    {
+      "label": "exact_euclidean_union_delta_4.0",
+      "cap": 4.0,
+      "pre_free": 0.9166666666666666,
+      "pre_collision_rate": 0.03360422672539983,
+      "pre_min_clearance_m": 2.421602338791234,
+      "pre_length_m": 93.22162622165418,
+      "pre_mean_curvature": 0.021804976605124354,
+      "pre_max_curvature": 0.23418963608217477,
+      "applied_delta_max_m": 1.0138286717618747,
+      "raw_delta_max_m": 1.3326067604584473,
+      "clip_scale": 0.9700260329991579,
+      "runtime_s": 1.3848670916583312,
+      "cpcg_pre_free": 0.8333333333333334,
+      "cpcg_length_m": 93.21912280805283
+    },
+    {
+      "label": "exact_euclidean_union_delta_inf",
+      "cap": null,
+      "pre_free": 0.9166666666666666,
+      "pre_collision_rate": 0.0324947571410596,
+      "pre_min_clearance_m": 2.6512574615481914,
+      "pre_length_m": 93.1019443293256,
+      "pre_mean_curvature": 0.02264021715911412,
+      "pre_max_curvature": 0.2448460672278975,
+      "applied_delta_max_m": 1.3305696953132087,
+      "raw_delta_max_m": 1.330679284420815,
+      "clip_scale": 1.0,
+      "runtime_s": 1.4221446458395803,
+      "cpcg_pre_free": 0.8333333333333334,
+      "cpcg_length_m": 93.09783620943081
+    }
+  ],
+  "cap_label": "exact_euclidean_union_delta_4.0",
+  "forward_ranking": [
+    {
+      "label": "exact_euclidean_union_forward6",
+      "pre_free": 0.9166666666666666,
+      "pre_collision_rate": 0.03409373096940597,
+      "pre_min_clearance_m": 2.4168001457132897,
+      "reference_coverage_rho_1.0": 0.7578125,
+      "ref_vs_search_dist_mean_m": 1.9374606501946807,
+      "coverage_ok": 1.0,
+      "pre_mean_curvature": 0.021284305630362443,
+      "runtime_s": 0.9417575874977047
+    },
+    {
+      "label": "exact_euclidean_union_forward2",
+      "pre_free": 0.9166666666666666,
+      "pre_collision_rate": 0.03360422672539983,
+      "pre_min_clearance_m": 2.421602338791234,
+      "reference_coverage_rho_1.0": 0.7555338541666666,
+      "ref_vs_search_dist_mean_m": 1.9997973818371382,
+      "coverage_ok": 1.0,
+      "pre_mean_curvature": 0.021804976605124354,
+      "runtime_s": 1.1947163166526782
+    },
+    {
+      "label": "exact_euclidean_union_forward4",
+      "pre_free": 0.9166666666666666,
+      "pre_collision_rate": 0.03338553061536711,
+      "pre_min_clearance_m": 2.4353891202044933,
+      "reference_coverage_rho_1.0": 0.7545572916666666,
+      "ref_vs_search_dist_mean_m": 2.0014419723031858,
+      "coverage_ok": 1.0,
+      "pre_mean_curvature": 0.021762253319477953,
+      "runtime_s": 1.061247316664473
+    },
+    {
+      "label": "CPCG_forward2",
+      "pre_free": 0.8333333333333334,
+      "pre_collision_rate": 0.04246920584792952,
+      "pre_min_clearance_m": 2.1659445203768377,
+      "reference_coverage_rho_1.0": 0.7555338541666666,
+      "ref_vs_search_dist_mean_m": 1.9997973818371382,
+      "coverage_ok": 1.0,
+      "pre_mean_curvature": 0.019326995512296826,
+      "runtime_s": 0.6560862749902299
+    }
+  ],
+  "forward_label": "exact_euclidean_union_forward2",
+  "energy_ranking": [
+    {
+      "energy": "E3_ExactEuclidean",
+      "pre_free": 0.8333333333333334,
+      "pre_collision_rate": 0.05691187996468817,
+      "pre_min_clearance_m": 1.9673878907325346,
+      "pre_length_m": 93.31905222168454,
+      "pre_mean_curvature": 0.019086607784801816,
+      "coverage_ok": 1.0,
+      "runtime_s": 0.6164452083418533
+    },
+    {
+      "energy": "E1_SoftMin",
+      "pre_free": 0.8333333333333334,
+      "pre_collision_rate": 0.05722348157050336,
+      "pre_min_clearance_m": 1.949698459726089,
+      "pre_length_m": 93.3221682147932,
+      "pre_mean_curvature": 0.019295548394260387,
+      "coverage_ok": 1.0,
+      "runtime_s": 0.4131625791730282
+    },
+    {
+      "energy": "E2_UnionGauge",
+      "pre_free": 0.8333333333333334,
+      "pre_collision_rate": 0.05725909312534666,
+      "pre_min_clearance_m": 1.9485457013435266,
+      "pre_length_m": 93.32245546076564,
+      "pre_mean_curvature": 0.019302353859492888,
+      "coverage_ok": 1.0,
+      "runtime_s": 0.4037915250082733
+    }
+  ]
+}

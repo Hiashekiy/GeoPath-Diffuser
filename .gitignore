@@ -61,3 +61,10 @@ outputs/figures/portal_sample_*.png
 pytest-cache-files-*/
 outputs/figures/training_curves_corr_smoke*.png
 outputs/figures/training_curves_stageA*.png
+
+# ellipse-tube repair run: the raw per-sample / per-forward tables are 205 MB on
+# disk (regenerable: scripts/run_ellipse_tube_repair_experiments.py, see
+# outputs/ellipse_tube_repair_t12/REPORT.md section 8); the JSON summaries and the
+# figures stay tracked.
+outputs/ellipse_tube_repair_t12/*/per_sample.csv
+outputs/ellipse_tube_repair_t12/*/per_forward.csv
