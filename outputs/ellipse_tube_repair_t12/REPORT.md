@@ -18,7 +18,7 @@
 | 指标致密化步长 | 0.05 m |
 | 冻结参数 | energy=`exact_euclidean_union`, max_delta_m=`4.0`, geometry_forward=1 (人类可读 Forward 2) |
 
-生成时间：2026-12-03 01:14:25
+生成时间：2026-12-03 01:14:54
 
 ## 1. 明确结论
 
